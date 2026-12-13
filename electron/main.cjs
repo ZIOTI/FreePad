@@ -2,6 +2,7 @@ const { app, BrowserWindow, globalShortcut, ipcMain, dialog, session, desktopCap
 const path = require('path');
 const fs = require('fs');
 const net = require('net');
+const { fileURLToPath } = require('url');
 const { spawn, exec, execSync } = require('child_process');
 const { autoUpdater } = require('electron-updater');
 const remoteServer = require('./remoteServer.cjs');
@@ -106,20 +107,113 @@ ipcMain.handle('open-audio-dialog', async () => {
   return result.filePaths || [];
 });
 
+// Persist locally imported audio files inside userData/sounds/library
+ipcMain.handle('save-local-sound', async (event, { sourcePath, fileName, bytes, base64Data }) => {
+  try {
+    const libDir = path.join(app.getPath('userData'), 'sounds', 'library');
+    if (!fs.existsSync(libDir)) {
+      fs.mkdirSync(libDir, { recursive: true });
+    }
+
+    // If sourcePath is already stored inside FreePad's library folder, reuse it directly
+    if (sourcePath && fs.existsSync(sourcePath)) {
+      const resolvedSrc = path.resolve(sourcePath);
+      const resolvedLib = path.resolve(libDir);
+      if (resolvedSrc.startsWith(resolvedLib + path.sep)) {
+        return { success: true, filePath: resolvedSrc };
+      }
+    }
+
+    const rawName = fileName || (sourcePath ? path.basename(sourcePath) : 'sound.mp3');
+    const ext = path.extname(rawName) || '.mp3';
+    const base = path.basename(rawName, ext)
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g, '_')
+      .slice(0, 36) || 'sound';
+    const uniqueName = `${base}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}${ext}`;
+    const destPath = path.join(libDir, uniqueName);
+
+    if (sourcePath && fs.existsSync(sourcePath)) {
+      fs.copyFileSync(sourcePath, destPath);
+      return { success: true, filePath: destPath };
+    }
+
+    if (bytes && bytes.length > 0) {
+      fs.writeFileSync(destPath, Buffer.from(bytes));
+      return { success: true, filePath: destPath };
+    }
+
+    if (base64Data) {
+      fs.writeFileSync(destPath, Buffer.from(base64Data, 'base64'));
+      return { success: true, filePath: destPath };
+    }
+
+    return { success: false, error: 'Aucune donnée audio valide fournie' };
+  } catch (err) {
+    console.error('save-local-sound error:', err.message);
+    return { success: false, error: err.message };
+  }
+});
+
+// Unlimited persistent library storage on disk (avoids Chromium 5MB localStorage quota)
+ipcMain.handle('load-library-data', async () => {
+  try {
+    const libraryPath = path.join(app.getPath('userData'), 'library.json');
+    if (!fs.existsSync(libraryPath)) {
+      return { success: true, exists: false, data: null };
+    }
+    const raw = fs.readFileSync(libraryPath, 'utf-8');
+    const data = JSON.parse(raw);
+    return { success: true, exists: true, data };
+  } catch (err) {
+    console.error('load-library-data error:', err.message);
+    return { success: false, exists: false, error: err.message };
+  }
+});
+
+ipcMain.handle('save-library-data', async (event, data) => {
+  try {
+    const userDir = app.getPath('userData');
+    if (!fs.existsSync(userDir)) {
+      fs.mkdirSync(userDir, { recursive: true });
+    }
+    const libraryPath = path.join(userDir, 'library.json');
+    const tmpPath = `${libraryPath}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(data), 'utf-8');
+    fs.renameSync(tmpPath, libraryPath);
+    return { success: true };
+  } catch (err) {
+    console.error('save-library-data error:', err.message);
+    return { success: false, error: err.message };
+  }
+});
+
 // Fetch raw audio buffer directly without browser CORS restrictions
 ipcMain.handle('fetch-audio', async (event, url) => {
   try {
+    if (!url || typeof url !== 'string') {
+      return { success: false, error: 'URL audio invalide' };
+    }
+    if (url.startsWith('blob:')) {
+      return { success: false, error: 'URL temporaire blob expirée' };
+    }
     if (url.startsWith('data:')) {
       const base64Data = url.split(',')[1];
       const buf = Buffer.from(base64Data, 'base64');
       return { success: true, data: Array.from(buf) };
     }
     if (url.startsWith('file://')) {
-      const localPath = decodeURIComponent(url.replace(/^file:\/\/\/?/, ''));
-      if (fs.existsSync(localPath)) {
+      let localPath = '';
+      try {
+        localPath = fileURLToPath(url);
+      } catch {
+        localPath = decodeURIComponent(url.replace(/^file:\/\/\/?/, ''));
+      }
+      if (localPath && fs.existsSync(localPath)) {
         const buf = fs.readFileSync(localPath);
         return { success: true, data: Array.from(buf) };
       }
+      return { success: false, error: `Fichier introuvable: ${localPath}` };
     }
     if (fs.existsSync(url)) {
       const buf = fs.readFileSync(url);
@@ -1441,7 +1535,7 @@ ipcMain.handle('download-media', async (event, { url, title, category, startTime
             sound: {
               id: `imported-${timestamp}`,
               title: title || 'Son Téléchargé',
-              url: dataUrl,
+              url: filePath,
               filePath,
               duration: durationFormatted,
               durationSeconds: durSec,
@@ -1500,7 +1594,7 @@ ipcMain.handle('save-trimmed-sound', async (event, { base64Data, title, duration
       sound: {
         id: `trimmed-${timestamp}`,
         title: title || `✂️ ${safeTitle}`,
-        url: dataUrl,
+        url: filePath,
         filePath,
         duration: durationFormatted,
         durationSeconds: dur,

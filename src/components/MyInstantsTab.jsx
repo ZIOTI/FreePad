@@ -124,7 +124,7 @@ export default function MyInstantsTab({ onImportSound, existingSoundUrls = [] })
       try {
         const res = await window.electronAPI.downloadSound({ url: instant.url, title: instant.title });
         if (res && res.success) {
-          soundUrl = res.dataUrl || res.filePath;
+          soundUrl = res.filePath || res.dataUrl;
           localPath = res.filePath;
           if (res.title) soundTitle = res.title;
         }
@@ -137,6 +137,7 @@ export default function MyInstantsTab({ onImportSound, existingSoundUrls = [] })
       id: `myinstant-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       title: soundTitle,
       url: soundUrl,
+      sourceUrl: instant.url,
       filePath: localPath,
       duration: instant.duration || '0:02',
       hotkey: '',
@@ -166,7 +167,8 @@ export default function MyInstantsTab({ onImportSound, existingSoundUrls = [] })
           onImportSound({
             id: `custom-instant-${Date.now()}`,
             title: res.title || name,
-            url: res.dataUrl || res.filePath,
+            url: res.filePath || res.dataUrl,
+            sourceUrl: url,
             filePath: res.filePath,
             duration: '0:03',
             hotkey: '',

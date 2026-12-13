@@ -213,7 +213,7 @@ class AudioClipRecorder {
         return {
           id: `clip-${Date.now()}`,
           title: res.title || title,
-          url: res.dataUrl,
+          url: res.filePath || res.dataUrl,
           filePath: res.filePath,
           duration: res.duration || `0:0${seconds}`,
           hotkey: '',
@@ -300,7 +300,7 @@ class AudioClipRecorder {
         return {
           id: `clip-${Date.now()}`,
           title: res.title || title,
-          url: res.dataUrl,
+          url: res.filePath || res.dataUrl,
           filePath: res.filePath,
           duration: res.duration || `0:0${seconds}`,
           hotkey: '',

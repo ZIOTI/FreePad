@@ -52,7 +52,7 @@ export default function AudioTrimmerModal({
 
     const load = async () => {
       try {
-        const buffer = await soundEngine.loadAudio(sound.url);
+        const buffer = await soundEngine.loadAudio(sound);
         if (!isMounted) return;
         setAudioBuffer(buffer);
         setDuration(buffer.duration);

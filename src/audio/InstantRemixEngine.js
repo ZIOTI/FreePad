@@ -315,7 +315,8 @@ class InstantRemixEngine {
           return {
             id: `remix-${Date.now()}`,
             title: `🔥 ${title}`,
-            url: res.fileUrl || `file://${res.filePath}`,
+            url: res.filePath,
+            filePath: res.filePath,
             duration: `${m}:${s < 10 ? '0' : ''}${s}`,
             category: 'Mes sons',
             addedOn: new Date().toISOString().split('T')[0],

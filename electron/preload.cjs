@@ -1,9 +1,21 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
   registerGlobalHotkey: (soundId, hotkey) => ipcRenderer.invoke('register-global-hotkey', { soundId, hotkey }),
   unregisterAllHotkeys: () => ipcRenderer.invoke('unregister-all-hotkeys'),
   openAudioDialog: () => ipcRenderer.invoke('open-audio-dialog'),
+  getPathForFile: (file) => {
+    try {
+      return webUtils && typeof webUtils.getPathForFile === 'function'
+        ? webUtils.getPathForFile(file)
+        : (file?.path || '');
+    } catch {
+      return file?.path || '';
+    }
+  },
+  saveLocalSound: (opts) => ipcRenderer.invoke('save-local-sound', opts),
+  loadLibraryData: () => ipcRenderer.invoke('load-library-data'),
+  saveLibraryData: (data) => ipcRenderer.invoke('save-library-data', data),
   fetchAudio: (url) => ipcRenderer.invoke('fetch-audio', url),
   downloadSound: (opts) => ipcRenderer.invoke('download-sound', opts),
 

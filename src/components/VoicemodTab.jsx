@@ -145,7 +145,7 @@ export default function VoicemodTab({ onImportSound, existingSoundUrls = [] }) {
           title: sound.title
         });
         if (res && res.success) {
-          finalUrl = res.dataUrl || res.filePath || sound.url;
+          finalUrl = res.filePath || res.dataUrl || sound.url;
           finalFilePath = res.filePath || '';
         }
       }
@@ -154,6 +154,7 @@ export default function VoicemodTab({ onImportSound, existingSoundUrls = [] }) {
         id: `voicemod-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         title: sound.title,
         url: finalUrl,
+        sourceUrl: sound.url,
         filePath: finalFilePath,
         duration: sound.duration || '0:03',
         hotkey: '',

@@ -501,7 +501,10 @@ class SoundEngine {
     return true;
   }
 
-  async loadAudio(url) {
+  async loadAudioSingle(url) {
+    if (!url || typeof url !== 'string') {
+      throw new Error('URL audio manquante');
+    }
     if (this.audioCache.has(url)) {
       return this.audioCache.get(url);
     }
@@ -512,8 +515,8 @@ class SoundEngine {
 
     let arrayBuffer = null;
 
-    // 1. If running inside Electron, use Node-level fetch (100% bypass of CORS and network blocks)
-    if (window.electronAPI && typeof window.electronAPI.fetchAudio === 'function') {
+    // 1. If running inside Electron, use Node-level fetch (reads local disk paths & bypasses CORS)
+    if (window.electronAPI && typeof window.electronAPI.fetchAudio === 'function' && !url.startsWith('blob:')) {
       try {
         const res = await window.electronAPI.fetchAudio(url);
         if (res && res.success && res.data) {
@@ -524,8 +527,13 @@ class SoundEngine {
       }
     }
 
-    // 2. Direct browser fetch
+    // 2. Direct browser fetch (for blob:, data:, or browser-only mode)
     if (!arrayBuffer) {
+      // Do not attempt browser fetch on raw Windows/POSIX filesystem paths
+      const isRawFsPath = /^[a-zA-Z]:[\\/]/.test(url) || url.startsWith('\\\\');
+      if (isRawFsPath) {
+        throw new Error(`Fichier local introuvable: ${url}`);
+      }
       const response = await fetch(url);
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       arrayBuffer = await response.arrayBuffer();
@@ -534,6 +542,34 @@ class SoundEngine {
     const audioBuffer = await this.ctx.decodeAudioData(arrayBuffer.slice(0));
     this.audioCache.set(url, audioBuffer);
     return audioBuffer;
+  }
+
+  async loadAudio(urlOrSound, fallbackUrl = null) {
+    const candidates = [];
+    if (urlOrSound && typeof urlOrSound === 'object') {
+      if (urlOrSound.filePath) candidates.push(urlOrSound.filePath);
+      if (urlOrSound.url) candidates.push(urlOrSound.url);
+      if (urlOrSound.sourceUrl) candidates.push(urlOrSound.sourceUrl);
+    } else {
+      if (urlOrSound) candidates.push(urlOrSound);
+      if (fallbackUrl) candidates.push(fallbackUrl);
+    }
+
+    const uniqueCandidates = Array.from(new Set(candidates.filter(Boolean)));
+    if (uniqueCandidates.length === 0) {
+      throw new Error('Aucune source audio disponible');
+    }
+
+    let lastErr = null;
+    for (const candidate of uniqueCandidates) {
+      try {
+        return await this.loadAudioSingle(candidate);
+      } catch (err) {
+        lastErr = err;
+        console.warn(`Audio load candidate failed (${candidate}):`, err?.message || err);
+      }
+    }
+    throw lastErr || new Error('Impossible de charger le son');
   }
 
   duckMonitoringForSoundboard(duck) {
@@ -574,7 +610,7 @@ class SoundEngine {
     }
 
     try {
-      const buffer = await this.loadAudio(sound.url);
+      const buffer = await this.loadAudio(sound);
       if (sessionId !== this.playSessionId) {
         return false;
       }

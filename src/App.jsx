@@ -53,6 +53,8 @@ import {
   normalizeCategories,
   formatHotkeyEvent,
   isExternalFileDrag,
+  compactProfilesForStorage,
+  safePersistToLocalStorage,
 } from './utils/profileStorage';
 
 export default function App() {
@@ -195,18 +197,70 @@ export default function App() {
   const [isDragging, setIsDragging] = useState(false);
   const [activeDrag, setActiveDrag] = useState(null);
   const fileInputRef = useRef(null);
+  const isDiskLoadedRef = useRef(false);
+
+  // Hydrate full library from %APPDATA%/FreePad/library.json (no 5MB localStorage limit)
+  useEffect(() => {
+    let mounted = true;
+    const hydrateFromDisk = async () => {
+      if (!window.electronAPI?.loadLibraryData) {
+        isDiskLoadedRef.current = true;
+        return;
+      }
+      try {
+        const res = await window.electronAPI.loadLibraryData();
+        if (!mounted) return;
+        if (res?.success && res.exists && Array.isArray(res.data?.profiles) && res.data.profiles.length > 0) {
+          const normalizedProfiles = res.data.profiles.map((p, idx) => ({
+            ...p,
+            id: p.id || `profile-${idx + 1}`,
+            name: p.name || `Page ${idx + 1}`,
+            icon: p.icon || '🎛️',
+            color: p.color || 'indigo',
+            hotkey: p.hotkey || '',
+            sounds: Array.isArray(p.sounds) ? p.sounds : [],
+            categories: normalizeCategories(p.categories || DEFAULT_CATEGORIES),
+          }));
+          setProfiles(normalizedProfiles);
+          if (res.data.activeProfileId && normalizedProfiles.some((p) => p.id === res.data.activeProfileId)) {
+            setActiveProfileId(res.data.activeProfileId);
+          }
+          isDiskLoadedRef.current = true;
+        } else {
+          // First run after upgrade: migrate current localStorage state to library.json
+          isDiskLoadedRef.current = true;
+          const compacted = compactProfilesForStorage(profiles);
+          window.electronAPI.saveLibraryData?.({
+            profiles: compacted,
+            activeProfileId,
+          }).catch(() => {});
+        }
+      } catch (e) {
+        console.warn('hydrateFromDisk error:', e);
+        isDiskLoadedRef.current = true;
+      }
+    };
+    hydrateFromDisk();
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
   useEffect(() => {
-    localStorage.setItem('freepad_profiles', JSON.stringify(profiles));
-    const current = profiles.find((p) => p.id === activeProfileId) || profiles[0];
-    if (current) {
-      localStorage.setItem('freepad_sounds', JSON.stringify(current.sounds));
-      localStorage.setItem('freepad_categories', JSON.stringify(current.categories));
+    const compacted = compactProfilesForStorage(profiles);
+    safePersistToLocalStorage(compacted, activeProfileId);
+    if (isDiskLoadedRef.current && window.electronAPI?.saveLibraryData) {
+      window.electronAPI.saveLibraryData({
+        profiles: compacted,
+        activeProfileId,
+      }).catch((err) => console.warn('saveLibraryData error:', err));
     }
   }, [profiles, activeProfileId]);
 
   useEffect(() => {
-    localStorage.setItem('freepad_active_profile_id', activeProfileId);
+    try {
+      localStorage.setItem('freepad_active_profile_id', activeProfileId);
+    } catch { /* ignore */ }
   }, [activeProfileId]);
 
   useEffect(() => {
@@ -645,6 +699,32 @@ export default function App() {
   const handlePlaySound = async (sound) => {
     const ok = await soundEngine.play(sound);
     if (!ok) {
+      const isDeadBlob = typeof sound.url === 'string' && sound.url.startsWith('blob:') && !sound.filePath;
+      if (isDeadBlob && window.electronAPI?.openAudioDialog && window.electronAPI?.saveLocalSound) {
+        const shouldRelink = window.confirm(
+          `Le son "${sound.title}" utilisait un lien temporaire d'une ancienne version et a expiré.\n\nVoulez-vous sélectionner le fichier audio sur votre PC pour le réparer définitivement ?`
+        );
+        if (shouldRelink) {
+          try {
+            const paths = await window.electronAPI.openAudioDialog();
+            const pickedPath = paths && paths[0];
+            if (pickedPath) {
+              const saved = await window.electronAPI.saveLocalSound({ sourcePath: pickedPath });
+              if (saved?.success && saved.filePath) {
+                const repairedSound = { ...sound, url: saved.filePath, filePath: saved.filePath };
+                setSounds((prev) => prev.map((s) => (s.id === sound.id ? repairedSound : s)));
+                showToast(`"${sound.title}" réparé et sauvegardé définitivement !`, 'success');
+                await soundEngine.play(repairedSound);
+                return;
+              }
+            }
+          } catch (err) {
+            console.warn('Relink error:', err);
+          }
+        }
+        return;
+      }
+
       alert(`Impossible de lire le son "${sound.title}". Le fichier ou l'URL est inaccessible.`);
     }
   };
@@ -665,7 +745,7 @@ export default function App() {
 
   const handleStop = () => soundEngine.stop();
 
-  const handleAddFiles = (files, options = {}) => {
+  const handleAddFiles = async (files, options = {}) => {
     const targetProfileId = options.targetProfileId || activeProfile?.id || activeProfileId;
     const targetProfileObj = profiles.find((p) => p.id === targetProfileId) || activeProfile;
     const fallbackCat = activeCategory === 'Tous les sons' ? 'Mes sons' : activeCategory;
@@ -676,7 +756,24 @@ export default function App() {
         ? fallbackCat
         : 'Mes sons';
 
-    const audioFiles = Array.from(files).filter((file) => {
+    const allFiles = Array.from(files || []);
+    const splFiles = allFiles.filter((f) => /\.(spl|xml)$/i.test(f.name || ''));
+    splFiles.forEach((splFile) => {
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        try {
+          const parsed = parseSpl(ev.target.result);
+          setSounds((prev) => [...prev, ...parsed.sounds], targetProfileId);
+          setCategories((prev) => Array.from(new Set([...prev, ...parsed.categories])), targetProfileId);
+          showToast(`${parsed.sounds.length} sons importés depuis ${splFile.name} !`, 'success');
+        } catch (err) {
+          showToast(`Erreur .spl : ${err.message}`, 'error');
+        }
+      };
+      reader.readAsText(splFile);
+    });
+
+    const audioFiles = allFiles.filter((file) => {
       const name = (file.name || '').toLowerCase();
       return (
         file.type.startsWith('audio/') ||
@@ -687,15 +784,23 @@ export default function App() {
     if (audioFiles.length === 0) return;
 
     const newSounds = [];
+    const persistJobs = [];
+
     audioFiles.forEach((file, i) => {
-      const url = URL.createObjectURL(file);
+      const tempObjectUrl = URL.createObjectURL(file);
       const fileName = file.name.replace(/\.[^/.]+$/, "");
+      const soundId = `sound-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`;
+      const nativePath =
+        (window.electronAPI?.getPathForFile && window.electronAPI.getPathForFile(file)) ||
+        file.path ||
+        '';
+
       newSounds.push({
-        id: `sound-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+        id: soundId,
         title: fileName,
         artist: '',
-        url: url,
-        filePath: file.path || '',
+        url: nativePath || tempObjectUrl,
+        filePath: nativePath,
         duration: '...',
         hotkey: '',
         category: targetCat,
@@ -703,22 +808,62 @@ export default function App() {
         volumeMultiplier: 1.0,
       });
 
-      const tempAudio = new Audio(url);
+      const tempAudio = new Audio(tempObjectUrl);
+      const cleanupTemp = () => {
+        try { URL.revokeObjectURL(tempObjectUrl); } catch { /* ignore */ }
+      };
       tempAudio.addEventListener('loadedmetadata', () => {
         const m = Math.floor(tempAudio.duration / 60);
         const s = Math.floor(tempAudio.duration % 60);
         const formatted = `${m}:${s < 10 ? '0' : ''}${s}`;
         setSounds(
-          (prev) => prev.map((snd) => (snd.url === url ? { ...snd, duration: formatted } : snd)),
+          (prev) => prev.map((snd) => (snd.id === soundId ? { ...snd, duration: formatted } : snd)),
           targetProfileId
         );
+        cleanupTemp();
       });
+      tempAudio.addEventListener('error', cleanupTemp);
+
+      // Copy the audio file permanently into %APPDATA%/FreePad/sounds/library so it survives restarts & file moves
+      if (window.electronAPI?.saveLocalSound) {
+        const job = (async () => {
+          try {
+            let res;
+            if (nativePath) {
+              res = await window.electronAPI.saveLocalSound({
+                sourcePath: nativePath,
+                fileName: file.name,
+              });
+            } else {
+              const ab = await file.arrayBuffer();
+              res = await window.electronAPI.saveLocalSound({
+                fileName: file.name,
+                bytes: Array.from(new Uint8Array(ab)),
+              });
+            }
+            if (res?.success && res.filePath) {
+              setSounds(
+                (prev) =>
+                  prev.map((snd) =>
+                    snd.id === soundId ? { ...snd, url: res.filePath, filePath: res.filePath } : snd
+                  ),
+                targetProfileId
+              );
+            }
+          } catch (err) {
+            console.warn('saveLocalSound error:', err);
+          }
+        })();
+        persistJobs.push(job);
+      }
     });
 
     setSounds((prev) => [...prev, ...newSounds], targetProfileId);
     if (targetCat && !targetProfileObj?.categories?.includes(targetCat)) {
       setCategories((prev) => [...prev, targetCat], targetProfileId);
     }
+
+    Promise.all(persistJobs).catch(() => {});
 
     if (options.targetProfileId || options.targetCategory) {
       const targetName = targetProfileObj?.name || 'Page';
@@ -1110,7 +1255,10 @@ export default function App() {
             multiple
             accept="audio/*,.spl"
             onChange={(e) => {
-              if (e.dataTransfer?.files || e.target.files) handleAddFiles(e.target.files);
+              if (e.target.files && e.target.files.length > 0) {
+                handleAddFiles(e.target.files);
+                e.target.value = '';
+              }
             }}
             className="hidden"
           />
@@ -1392,12 +1540,12 @@ export default function App() {
         {viewMode === 'myinstants' ? (
           <MyInstantsTab
             onImportSound={handleImportFromMyInstants}
-            existingSoundUrls={sounds.map(s => s.url)}
+            existingSoundUrls={sounds.flatMap((s) => [s.url, s.sourceUrl].filter(Boolean))}
           />
         ) : viewMode === 'voicemod' ? (
           <VoicemodTab
             onImportSound={handleImportFromMyInstants}
-            existingSoundUrls={sounds.map(s => s.url)}
+            existingSoundUrls={sounds.flatMap((s) => [s.url, s.sourceUrl].filter(Boolean))}
           />
         ) : viewMode === 'tts' ? (
           <AiVoiceStudioPanel

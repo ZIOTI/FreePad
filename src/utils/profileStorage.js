@@ -226,3 +226,37 @@ export function isExternalFileDrag(dataTransfer) {
   if (!dataTransfer || !dataTransfer.types) return false;
   return Array.from(dataTransfer.types).includes('Files');
 }
+
+/**
+ * Strip heavy base64 data:audio/... URLs whenever a persistent filePath is already stored on disk,
+ * and filter out dead blob: URLs only if needed? No, keep metadata intact while avoiding 5MB localStorage overflow.
+ */
+export function compactProfilesForStorage(profiles) {
+  if (!Array.isArray(profiles)) return [];
+  return profiles.map((p) => ({
+    ...p,
+    sounds: Array.isArray(p.sounds)
+      ? p.sounds.map((s) => {
+          if (s.filePath && typeof s.url === 'string' && s.url.startsWith('data:')) {
+            return { ...s, url: s.filePath };
+          }
+          return s;
+        })
+      : [],
+  }));
+}
+
+export function safePersistToLocalStorage(profiles, activeProfileId) {
+  try {
+    const compacted = compactProfilesForStorage(profiles);
+    localStorage.setItem('freepad_profiles', JSON.stringify(compacted));
+    const current = compacted.find((p) => p.id === activeProfileId) || compacted[0];
+    if (current) {
+      localStorage.setItem('freepad_sounds', JSON.stringify(current.sounds));
+      localStorage.setItem('freepad_categories', JSON.stringify(current.categories));
+    }
+  } catch (err) {
+    // Ignore QuotaExceededError — full library is persisted to %APPDATA%/FreePad/library.json via Electron IPC
+    console.warn('localStorage quota notice:', err?.message || err);
+  }
+}

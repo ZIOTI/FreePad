@@ -38,8 +38,8 @@ if not TOKEN:
     print("ERROR: GitHub token not found. Please set GITHUB_TOKEN or authenticate git.")
     sys.exit(1)
 
-RELEASE_NAME = f"FreePad {TAG} — Profils / Pages Multiples & Drag & Drop Avancé"
-BODY = f"""# 🎉 FreePad {TAG} — Profils / Pages Multiples & Drag & Drop Avancé
+RELEASE_NAME = f"FreePad {TAG} — Sauvegarde Permanente des Sons & Correctif Redémarrage"
+BODY = f"""# 🛠️ FreePad {TAG} — Sauvegarde Permanente des Sons & Correctif Redémarrage
 
 **Fait par zioti** — Le soundboard moderne, libre et open-source pour Windows avec injection micro native (100% sans câble virtuel).
 
@@ -47,17 +47,14 @@ BODY = f"""# 🎉 FreePad {TAG} — Profils / Pages Multiples & Drag & Drop Avan
 
 ### 🚀 Quoi de neuf dans la v{VERSION} ?
 
-#### 📑 1. Profils / Pages Multiples (façon Stream Deck)
-* 🎛️ **Plusieurs pages indépendantes :** Créez des pages dédiées par jeu ou contexte (*Principal*, *GTA RP*, *Valorant*, *Stream*...) avec chacune ses propres sons, catégories et raccourcis clavier.
-* 🎨 **Personnalisation complète :** Choisissez le nom, l'icône, la couleur d'accentuation et un raccourci d'accès rapide pour chaque page.
-* ⚡ **Navigation instantanée :** Changez de page en un clic, via les flèches de la barre de pages ou avec les raccourcis `Alt + ←` / `Alt + →`.
-* 🔄 **Duplication & Rétrocompatibilité :** Dupliquez une page existante en 1 clic et retrouvez automatiquement vos sons précédents migrés dans votre page principale.
+#### 💾 1. Correctif Majeur : Plus aucun son perdu après redémarrage !
+* 📁 **Copie permanente des fichiers locaux :** Tous les sons ajoutés depuis votre PC (bouton *Ajouter* ou glisser-déposer) sont désormais copiés automatiquement dans le dossier interne de FreePad (`%APPDATA%/FreePad/sounds/library/`). Même si vous déplacez ou supprimez le fichier d'origine dans *Téléchargements*, FreePad le retrouve toujours !
+* ♾️ **Bibliothèque illimitée (`library.json`) :** Vos profils, pages et sons sont désormais sauvegardés sur disque sans la limite de 5 Mo du navigateur, éliminant les pertes silencieuses après ajout de clips Discord, imports URL ou sons découpés.
+* 🔧 **Réparation en 1 clic :** Si un ancien son ajouté avant cette mise à jour avait un lien temporaire expiré, cliquez dessus pour le relier une dernière fois et le sauvegarder définitivement.
 
-#### 🖱️ 2. Drag & Drop Avancé
-* 🔀 **Réorganisation libre :** Glissez-déposez vos pads en vue Grille ou vos lignes en vue Liste pour réordonner vos sons exactement comme vous le souhaitez (avec barre d'insertion visuelle).
-* 🏷️ **Classement direct par glisser-déposer :** Déposez un son directement sur une pilule de catégorie pour le reclasser, ajoutez/supprimez des catégories personnalisées et réorganisez l'ordre des catégories.
-* 🚀 **Transfert entre pages :** Glissez un son sur un onglet de page pour le déplacer vers cette page (maintenez `Ctrl` ou `Alt` pour le **copier**).
-* 📥 **Import ciblé :** Déposez vos fichiers audio depuis Windows directement sur une page ou une catégorie précise.
+#### 📑 2. Rappel des Nouveautés v1.5.0 — Profils / Pages & Drag & Drop Avancé
+* 🎛️ **Profils / Pages multiples :** Créez des pages par jeu ou contexte (*Principal*, *GTA RP*, *Valorant*...) avec icônes, couleurs et raccourcis (`Alt + ←` / `Alt + →`).
+* 🖱️ **Drag & Drop avancé :** Réordonnez pads, lignes, catégories et onglets de pages, déposez un son sur une catégorie pour le classer ou sur une page pour le déplacer (`Ctrl` = copier).
 
 ---
 
