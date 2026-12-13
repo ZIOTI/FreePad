@@ -1,5 +1,5 @@
-import React from 'react';
-import { Play, Pause, Keyboard, Trash2, Scissors, Download, Plus } from 'lucide-react';
+import React, { useState } from 'react';
+import { Play, Pause, Keyboard, Trash2, Scissors, Download, Plus, GripVertical } from 'lucide-react';
 
 export default function SoundPadGrid({
   sounds,
@@ -11,15 +11,60 @@ export default function SoundPadGrid({
   onDeleteSound,
   onTrimSound,
   onExportSound,
-  onAddSoundClick
+  onAddSoundClick,
+  activeDrag,
+  onDragStartSound,
+  onDragEnd,
+  onReorderSound,
 }) {
+  const [dropIndicator, setDropIndicator] = useState(null); // { id, position: 'before' | 'after' }
+
   return (
     <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-2.5">
       {sounds.map((sound) => {
         const isThisPlaying = currentPlayingId === sound.id && isPlaying;
+        const isDraggingThis = activeDrag?.type === 'sound' && activeDrag.id === sound.id;
+        const isInsertBefore = dropIndicator?.id === sound.id && dropIndicator.position === 'before';
+        const isInsertAfter = dropIndicator?.id === sound.id && dropIndicator.position === 'after';
+
         return (
           <div
             key={sound.id}
+            draggable
+            onDragStart={(e) => {
+              e.dataTransfer.effectAllowed = 'copyMove';
+              e.dataTransfer.setData('application/x-freepad-sound', sound.id);
+              onDragStartSound?.(sound.id);
+            }}
+            onDragEnd={() => {
+              setDropIndicator(null);
+              onDragEnd?.();
+            }}
+            onDragOver={(e) => {
+              if (activeDrag?.type !== 'sound' || activeDrag.id === sound.id) return;
+              e.preventDefault();
+              e.stopPropagation();
+              e.dataTransfer.dropEffect = 'move';
+              const rect = e.currentTarget.getBoundingClientRect();
+              const position = e.clientX - rect.left < rect.width / 2 ? 'before' : 'after';
+              setDropIndicator({ id: sound.id, position });
+            }}
+            onDragLeave={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget)) {
+                setDropIndicator((prev) => (prev?.id === sound.id ? null : prev));
+              }
+            }}
+            onDrop={(e) => {
+              if (activeDrag?.type !== 'sound') return;
+              e.preventDefault();
+              e.stopPropagation();
+              const pos = dropIndicator?.id === sound.id ? dropIndicator.position : 'before';
+              setDropIndicator(null);
+              if (activeDrag.id !== sound.id) {
+                onReorderSound?.(activeDrag.id, sound.id, pos);
+              }
+              onDragEnd?.();
+            }}
             onClick={() => {
               if (isThisPlaying) {
                 onStop();
@@ -27,15 +72,33 @@ export default function SoundPadGrid({
                 onPlay(sound);
               }
             }}
-            className={`group relative flex flex-col justify-between p-3 rounded-xl cursor-pointer transition-all duration-150 select-none overflow-hidden min-h-[108px] ${
-              isThisPlaying
+            className={`group relative flex flex-col justify-between p-3 rounded-xl cursor-pointer transition-all duration-150 select-none overflow-visible min-h-[108px] ${
+              isDraggingThis ? 'opacity-40 scale-95 ring-1 ring-cyan-400/50' : ''
+            } ${
+              isInsertBefore || isInsertAfter
+                ? 'bg-[#1a2033] border border-cyan-400/70 shadow-lg shadow-cyan-500/15'
+                : isThisPlaying
                 ? 'bg-gradient-to-b from-indigo-950/70 to-[#0e111a] border border-indigo-500/80 shadow-lg shadow-indigo-600/20 ring-1 ring-indigo-500/30'
                 : 'bg-[#121622]/90 hover:bg-[#181d2c] border border-white/[0.07] hover:border-white/[0.18]'
             }`}
           >
-            {/* Top row: Hotkey keycap & action icons */}
+            {/* Insertion Indicators */}
+            {isInsertBefore && (
+              <span className="absolute -left-1.5 top-2 bottom-2 w-1 rounded-full bg-cyan-400 shadow-[0_0_10px_#22d3ee] z-30 pointer-events-none" />
+            )}
+            {isInsertAfter && (
+              <span className="absolute -right-1.5 top-2 bottom-2 w-1 rounded-full bg-cyan-400 shadow-[0_0_10px_#22d3ee] z-30 pointer-events-none" />
+            )}
+
+            {/* Top row: Drag handle + Hotkey keycap & action icons */}
             <div className="flex items-center justify-between gap-1 w-full z-10">
               <div className="flex items-center gap-1">
+                <span
+                  className="text-slate-600 group-hover:text-slate-400 opacity-0 group-hover:opacity-100 transition-opacity cursor-grab active:cursor-grabbing -ml-1"
+                  title="Glisser pour réorganiser, classer ou déplacer vers une autre page"
+                >
+                  <GripVertical className="w-3.5 h-3.5" />
+                </span>
                 {(sound.isClip || sound.category === 'Mes Clips') && (
                   <span className="font-mono text-[9px] font-bold px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/30 text-rose-300 flex items-center gap-0.5">
                     <Scissors className="w-2.5 h-2.5" /> CLIP
@@ -130,7 +193,7 @@ export default function SoundPadGrid({
 
             {/* Subtle active glow overlay */}
             {isThisPlaying && (
-              <div className="absolute inset-0 bg-gradient-to-t from-indigo-500/10 to-transparent pointer-events-none" />
+              <div className="absolute inset-0 rounded-xl bg-gradient-to-t from-indigo-500/10 to-transparent pointer-events-none" />
             )}
           </div>
         );

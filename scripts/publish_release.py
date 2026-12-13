@@ -38,8 +38,8 @@ if not TOKEN:
     print("ERROR: GitHub token not found. Please set GITHUB_TOKEN or authenticate git.")
     sys.exit(1)
 
-RELEASE_NAME = f"FreePad {TAG} — Voix Micro dans les Clips & Toggle On/Off Instant Replay"
-BODY = f"""# 🎉 FreePad {TAG} — Voix Micro dans les Clips & Toggle On/Off Instant Replay
+RELEASE_NAME = f"FreePad {TAG} — Profils / Pages Multiples & Drag & Drop Avancé"
+BODY = f"""# 🎉 FreePad {TAG} — Profils / Pages Multiples & Drag & Drop Avancé
 
 **Fait par zioti** — Le soundboard moderne, libre et open-source pour Windows avec injection micro native (100% sans câble virtuel).
 
@@ -47,50 +47,17 @@ BODY = f"""# 🎉 FreePad {TAG} — Voix Micro dans les Clips & Toggle On/Off In
 
 ### 🚀 Quoi de neuf dans la v{VERSION} ?
 
-#### 🎙️ 1. Entendez votre propre voix dans vos Clips (Instant Replay F8) !
-* 🔥 **Capture bi-directionnelle simultanée :** L'enregistreur instantané capture désormais non seulement les voix de vos potes sur Discord et le son de vos jeux, mais **mixe également votre propre voix** venant directement de votre microphone physique !
-* ⏱️ **Synchronisation temporelle parfaite :** Le mixage WASAPI natif synchronise à la milliseconde près votre micro et le flux audio de vos écouteurs, avec égalisation automatique des volumes et limiteur anti-saturation.
+#### 📑 1. Profils / Pages Multiples (façon Stream Deck)
+* 🎛️ **Plusieurs pages indépendantes :** Créez des pages dédiées par jeu ou contexte (*Principal*, *GTA RP*, *Valorant*, *Stream*...) avec chacune ses propres sons, catégories et raccourcis clavier.
+* 🎨 **Personnalisation complète :** Choisissez le nom, l'icône, la couleur d'accentuation et un raccourci d'accès rapide pour chaque page.
+* ⚡ **Navigation instantanée :** Changez de page en un clic, via les flèches de la barre de pages ou avec les raccourcis `Alt + ←` / `Alt + →`.
+* 🔄 **Duplication & Rétrocompatibilité :** Dupliquez une page existante en 1 clic et retrouvez automatiquement vos sons précédents migrés dans votre page principale.
 
-#### 🎛️ 2. Bouton Toggle On/Off pour couper ou inclure son micro à volonté
-* 🔘 **Bouton capsule dans la barre d'outils :** Un bouton dédié « Ma voix » permet d'activer ou de couper votre microphone dans les clips en un seul clic !
-  * 🟢 **Vert (Activé) :** Votre voix est enregistrée dans le clip en même temps que vos potes.
-  * ⚪ **Grisé / Barré (Désactivé) :** Seul le son de Discord et du jeu est enregistré, votre voix reste coupée.
-* ⚙️ **Option dans les paramètres :** Retrouvez également le commutateur dans la fenêtre Paramètres > Enregistreur Instantané.
-* 💾 **Mémorisation automatique :** Votre préférence est automatiquement sauvegardée sur votre PC.
-
-#### 🌟 3. Rappel des Nouveautés Voix IA Neurales HD (Studio)
-* 🎙️ Voix humaines ultra-réalistes Microsoft Neural HD gratuites sans compte ni clé API.
-* 🚫 Strictement aucun mot parasite ou stéréotype ajouté, prononciation fidèle mot pour mot.
-* 🎛️ Sélecteur de moteur vocal (Microsoft Neural HD, Google Traduction classique, ElevenLabs Pro).
-* 🌍 Catalogue complet de 20 voix et accents (Français, Québécois, Belge, Suisse, Italien, Allemand, Russe, etc.).
-
----
-
-#### 3. 🌍 Catalogue de 20 Voix & Accents Réalistes
-* 🇫🇷 **Voix Françaises Studio :**
-  * 👨 **Henri** (Homme Studio Pro, voix posée et naturelle)
-  * 👩 **Denise** (Femme Studio Douce et fluide)
-  * 👩 **Vivienne** (Femme Expressive HD)
-  * 👨 **Remy** (Homme Gamer / Dynamique)
-  * 👩 **Éloïse** (Femme Jeune & Dynamique)
-* 🇨🇦 🇧🇪 🇨🇭 **Accents Francophones Authentiques :**
-  * 🇨🇦 **Antoine & Sylvie** (Vrais accents québécois / canadiens)
-  * 🇧🇪 **Gérard & Charline** (Vrais accents belges)
-  * 🇨🇭 **Fabrice & Ariane** (Vrais accents suisses romands)
-* 🎭 **Accents Internationaux (Parle Français avec l'accent naturel sans mot ajouté) :**
-  * 🇮🇹 **Giuseppe** (Accent Italien authentique)
-  * 🇩🇪 **Christoph** (Accent Allemand authentique)
-  * 🇬🇧 **Ryan** (Accent Anglais / British)
-  * 🇺🇸 **Guy** (Accent Américain)
-  * 🇪🇸 **Alvaro** (Accent Espagnol)
-  * 🇷🇺 **Dmitry** (Accent Russe)
-  * 🇨🇳 **Yunxi** (Accent Chinois / Asiatique)
-  * 🇯🇵 **Keita** (Accent Japonais)
-  * 🇸🇦 **Shakir** (Accent Arabe)
-  * 🌍 **Rafiki** (Accent Africain)
-
-#### 4. 🌐 Traducteur 50+ Langues avec Voix Neurales Natives
-* Tapez en français, traduisez vers n'importe quelle langue (Japonais, Anglais, Espagnol, Allemand, Russe, Chinois, Coréen...) et parlez dans le micro avec la voix neurale native du pays !
+#### 🖱️ 2. Drag & Drop Avancé
+* 🔀 **Réorganisation libre :** Glissez-déposez vos pads en vue Grille ou vos lignes en vue Liste pour réordonner vos sons exactement comme vous le souhaitez (avec barre d'insertion visuelle).
+* 🏷️ **Classement direct par glisser-déposer :** Déposez un son directement sur une pilule de catégorie pour le reclasser, ajoutez/supprimez des catégories personnalisées et réorganisez l'ordre des catégories.
+* 🚀 **Transfert entre pages :** Glissez un son sur un onglet de page pour le déplacer vers cette page (maintenez `Ctrl` ou `Alt` pour le **copier**).
+* 📥 **Import ciblé :** Déposez vos fichiers audio depuis Windows directement sur une page ou une catégorie précise.
 
 ---
 

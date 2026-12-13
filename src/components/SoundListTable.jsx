@@ -1,5 +1,5 @@
-import React from 'react';
-import { Play, Pause, Keyboard, Trash2, Music2, Scissors, Download } from 'lucide-react';
+import React, { useState } from 'react';
+import { Play, Pause, Trash2, Music2, Scissors, Download, GripVertical } from 'lucide-react';
 
 export default function SoundListTable({
   sounds,
@@ -10,15 +10,22 @@ export default function SoundListTable({
   onEditHotkey,
   onDeleteSound,
   onTrimSound,
-  onExportSound
+  onExportSound,
+  activeDrag,
+  onDragStartSound,
+  onDragEnd,
+  onReorderSound,
 }) {
+  const [dropIndicator, setDropIndicator] = useState(null); // { id, position: 'before' | 'after' }
+
   return (
     <div className="bg-[#0e111a]/80 backdrop-blur-md rounded-2xl overflow-hidden border border-white/[0.08] shadow-xl">
       <div className="overflow-x-auto">
         <table className="w-full text-left text-xs border-collapse">
           <thead>
             <tr className="bg-white/[0.02] border-b border-white/[0.06] text-slate-400 font-mono tracking-wider uppercase text-[10px]">
-              <th className="py-2.5 px-3.5 w-12 text-center">#</th>
+              <th className="py-2.5 pl-2.5 pr-1 w-7"></th>
+              <th className="py-2.5 px-3 w-12 text-center">#</th>
               <th className="py-2.5 px-3.5">Titre</th>
               <th className="py-2.5 px-3.5 w-28">Raccourci</th>
               <th className="py-2.5 px-3.5 w-20 text-right">Durée</th>
@@ -29,7 +36,7 @@ export default function SoundListTable({
           <tbody className="divide-y divide-white/[0.04]">
             {sounds.length === 0 ? (
               <tr>
-                <td colSpan="6" className="py-12 text-center text-slate-500">
+                <td colSpan="7" className="py-12 text-center text-slate-500">
                   <Music2 className="w-7 h-7 mx-auto mb-2 opacity-30 text-indigo-400" />
                   <p className="text-xs">Aucun son dans cette catégorie.</p>
                 </td>
@@ -37,18 +44,71 @@ export default function SoundListTable({
             ) : (
               sounds.map((sound) => {
                 const isThisPlaying = currentPlayingId === sound.id && isPlaying;
+                const isDraggingThis = activeDrag?.type === 'sound' && activeDrag.id === sound.id;
+                const isInsertBefore = dropIndicator?.id === sound.id && dropIndicator.position === 'before';
+                const isInsertAfter = dropIndicator?.id === sound.id && dropIndicator.position === 'after';
+
                 return (
                   <tr
                     key={sound.id}
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.effectAllowed = 'copyMove';
+                      e.dataTransfer.setData('application/x-freepad-sound', sound.id);
+                      onDragStartSound?.(sound.id);
+                    }}
+                    onDragEnd={() => {
+                      setDropIndicator(null);
+                      onDragEnd?.();
+                    }}
+                    onDragOver={(e) => {
+                      if (activeDrag?.type !== 'sound' || activeDrag.id === sound.id) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      e.dataTransfer.dropEffect = 'move';
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const position = e.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
+                      setDropIndicator({ id: sound.id, position });
+                    }}
+                    onDragLeave={(e) => {
+                      if (!e.currentTarget.contains(e.relatedTarget)) {
+                        setDropIndicator((prev) => (prev?.id === sound.id ? null : prev));
+                      }
+                    }}
+                    onDrop={(e) => {
+                      if (activeDrag?.type !== 'sound') return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const pos = dropIndicator?.id === sound.id ? dropIndicator.position : 'before';
+                      setDropIndicator(null);
+                      if (activeDrag.id !== sound.id) {
+                        onReorderSound?.(activeDrag.id, sound.id, pos);
+                      }
+                      onDragEnd?.();
+                    }}
                     onDoubleClick={() => {
                       if (isThisPlaying) onStop();
                       else onPlay(sound);
                     }}
                     className={`hover:bg-white/[0.03] transition-colors cursor-pointer group ${
+                      isDraggingThis ? 'opacity-40' : ''
+                    } ${
+                      isInsertBefore ? 'shadow-[inset_0_2px_0_0_#22d3ee] bg-cyan-950/20' : ''
+                    } ${
+                      isInsertAfter ? 'shadow-[inset_0_-2px_0_0_#22d3ee] bg-cyan-950/20' : ''
+                    } ${
                       isThisPlaying ? 'bg-indigo-950/30 border-l-2 border-indigo-400' : ''
                     }`}
                   >
-                    <td className="py-2 px-3.5 text-center">
+                    <td className="py-2 pl-2.5 pr-1 text-center">
+                      <span
+                        className="text-slate-600 group-hover:text-slate-400 cursor-grab active:cursor-grabbing inline-flex items-center"
+                        title="Glisser pour réorganiser"
+                      >
+                        <GripVertical className="w-3.5 h-3.5" />
+                      </span>
+                    </td>
+                    <td className="py-2 px-3 text-center">
                       <button
                         onClick={(e) => {
                           e.stopPropagation();

@@ -40,62 +40,50 @@ import MediaImportModal from './components/MediaImportModal';
 import AudioTrimmerModal from './components/AudioTrimmerModal';
 import UpdateModal from './components/UpdateModal';
 import InstantRemixModal from './components/InstantRemixModal';
+import ProfileBar from './components/ProfileBar';
+import ProfileModal from './components/ProfileModal';
+import CategoryBar from './components/CategoryBar';
 import instantRemixEngine from './audio/InstantRemixEngine';
 import { parseSpl, exportToSpl } from './utils/splParser';
-
-const INITIAL_SOUNDS = [
-  {
-    id: 'sample-1',
-    title: 'Ba Dum Tss',
-    url: 'https://cdn.freesound.org/previews/171/171104_2394245-lq.mp3',
-    duration: '0:03',
-    hotkey: 'Num 1',
-    category: 'Humour',
-    addedOn: '2026-10-18',
-    volumeMultiplier: 1.0,
-  },
-  {
-    id: 'sample-2',
-    title: 'Airhorn MLG',
-    url: 'https://cdn.freesound.org/previews/274/274183_4939433-lq.mp3',
-    duration: '0:02',
-    hotkey: 'Num 2',
-    category: 'Mèmes',
-    addedOn: '2026-10-18',
-    volumeMultiplier: 1.0,
-  },
-  {
-    id: 'sample-3',
-    title: 'Dramatic Cue',
-    url: 'https://cdn.freesound.org/previews/320/320181_5260872-lq.mp3',
-    duration: '0:04',
-    hotkey: 'Num 3',
-    category: 'Effets',
-    addedOn: '2026-10-18',
-    volumeMultiplier: 1.0,
-  },
-  {
-    id: 'sample-4',
-    title: 'Bruh Meme Sound',
-    url: 'https://www.myinstants.com/media/sounds/movie_1.mp3',
-    duration: '0:02',
-    hotkey: 'Num 4',
-    category: 'Mèmes',
-    addedOn: '2026-10-18',
-    volumeMultiplier: 1.0,
-  }
-];
+import {
+  DEFAULT_CATEGORIES,
+  loadInitialProfiles,
+  loadInitialActiveProfileId,
+  moveItemById,
+  normalizeCategories,
+  formatHotkeyEvent,
+  isExternalFileDrag,
+} from './utils/profileStorage';
 
 export default function App() {
-  const [sounds, setSounds] = useState(() => {
-    const saved = localStorage.getItem('freepad_sounds');
-    return saved ? JSON.parse(saved) : INITIAL_SOUNDS;
+  const [profiles, setProfiles] = useState(() => loadInitialProfiles());
+  const [activeProfileId, setActiveProfileId] = useState(() => {
+    return localStorage.getItem('freepad_active_profile_id') || 'profile-default';
   });
 
-  const [categories, setCategories] = useState(() => {
-    const saved = localStorage.getItem('freepad_categories');
-    return saved ? JSON.parse(saved) : ['Tous les sons', 'Humour', 'Mèmes', 'Effets', 'Jeux', 'Anime', 'Mes sons'];
-  });
+  const activeProfile = profiles.find((p) => p.id === activeProfileId) || profiles[0];
+  const sounds = activeProfile?.sounds || [];
+  const categories = activeProfile?.categories || DEFAULT_CATEGORIES;
+
+  const updateProfileById = (targetProfileId, updater) => {
+    setProfiles((prev) =>
+      prev.map((p) => (p.id === targetProfileId ? updater(p) : p))
+    );
+  };
+
+  const setSounds = (updater, targetProfileId = activeProfileId) => {
+    updateProfileById(targetProfileId, (p) => {
+      const nextSounds = typeof updater === 'function' ? updater(p.sounds) : updater;
+      return { ...p, sounds: nextSounds };
+    });
+  };
+
+  const setCategories = (updater, targetProfileId = activeProfileId) => {
+    updateProfileById(targetProfileId, (p) => {
+      const nextCats = typeof updater === 'function' ? updater(p.categories) : updater;
+      return { ...p, categories: normalizeCategories(nextCats) };
+    });
+  };
 
   const [activeCategory, setActiveCategory] = useState('Tous les sons');
   const [searchQuery, setSearchQuery] = useState('');
@@ -169,6 +157,11 @@ export default function App() {
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [updateInfo, setUpdateInfo] = useState(null);
   const [isRemixModalOpen, setIsRemixModalOpen] = useState(false);
+  const [profileModalState, setProfileModalState] = useState({
+    isOpen: false,
+    mode: 'create',
+    profile: null,
+  });
 
   // Auto-updater listener
   useEffect(() => {
@@ -198,17 +191,23 @@ export default function App() {
     };
   }, []);
 
-  // Drag & drop
+  // Drag & drop (external files + internal reordering/routing)
   const [isDragging, setIsDragging] = useState(false);
+  const [activeDrag, setActiveDrag] = useState(null);
   const fileInputRef = useRef(null);
 
   useEffect(() => {
-    localStorage.setItem('freepad_sounds', JSON.stringify(sounds));
-  }, [sounds]);
+    localStorage.setItem('freepad_profiles', JSON.stringify(profiles));
+    const current = profiles.find((p) => p.id === activeProfileId) || profiles[0];
+    if (current) {
+      localStorage.setItem('freepad_sounds', JSON.stringify(current.sounds));
+      localStorage.setItem('freepad_categories', JSON.stringify(current.categories));
+    }
+  }, [profiles, activeProfileId]);
 
   useEffect(() => {
-    localStorage.setItem('freepad_categories', JSON.stringify(categories));
-  }, [categories]);
+    localStorage.setItem('freepad_active_profile_id', activeProfileId);
+  }, [activeProfileId]);
 
   useEffect(() => {
     // 100% Direct Driver Mode (Zero VB-Cable - Fait par zioti)
@@ -593,25 +592,31 @@ export default function App() {
         return;
       }
 
-      const parts = [];
-      if (e.ctrlKey) parts.push('Ctrl');
-      if (e.altKey) parts.push('Alt');
-      if (e.shiftKey) parts.push('Shift');
-      if (e.metaKey) parts.push('Win');
-
-      let keyName = e.key.toUpperCase();
-      if (e.code.startsWith('Numpad')) {
-        keyName = `Num ${e.code.replace('Numpad', '')}`;
-      } else if (e.code.startsWith('Digit')) {
-        keyName = e.code.replace('Digit', '');
-      } else if (e.code.startsWith('Key')) {
-        keyName = e.code.replace('Key', '');
-      } else if (e.key === ' ') {
-        keyName = 'Espace';
+      if (e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey && profiles.length > 1) {
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          e.preventDefault();
+          const currentIdx = Math.max(0, profiles.findIndex((p) => p.id === activeProfile?.id));
+          const delta = e.key === 'ArrowRight' ? 1 : -1;
+          const nextIdx = (currentIdx + delta + profiles.length) % profiles.length;
+          const nextProfile = profiles[nextIdx];
+          if (nextProfile) {
+            handleSelectProfile(nextProfile.id, true);
+          }
+          return;
+        }
       }
 
-      parts.push(keyName);
-      const pressedCombo = parts.join(' + ');
+      const pressedCombo = formatHotkeyEvent(e);
+      if (!pressedCombo) return;
+
+      const matchedProfile = profiles.find(
+        (p) => p.hotkey && p.hotkey.toLowerCase() === pressedCombo.toLowerCase()
+      );
+      if (matchedProfile) {
+        e.preventDefault();
+        handleSelectProfile(matchedProfile.id, true);
+        return;
+      }
 
       const matchedSound = sounds.find((s) => s.hotkey && s.hotkey.toLowerCase() === pressedCombo.toLowerCase());
       if (matchedSound) {
@@ -626,7 +631,7 @@ export default function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [sounds, currentPlayingId, isPlaying]);
+  }, [sounds, profiles, activeProfile?.id, currentPlayingId, isPlaying, clipDuration]);
 
   const filteredSounds = sounds.filter((s) => {
     const matchesCategory = activeCategory === 'Tous les sons' || s.category === activeCategory;
@@ -660,20 +665,40 @@ export default function App() {
 
   const handleStop = () => soundEngine.stop();
 
-  const handleAddFiles = (files) => {
+  const handleAddFiles = (files, options = {}) => {
+    const targetProfileId = options.targetProfileId || activeProfile?.id || activeProfileId;
+    const targetProfileObj = profiles.find((p) => p.id === targetProfileId) || activeProfile;
+    const fallbackCat = activeCategory === 'Tous les sons' ? 'Mes sons' : activeCategory;
+    const targetCat =
+      options.targetCategory && options.targetCategory !== 'Tous les sons'
+        ? options.targetCategory
+        : targetProfileId === activeProfile?.id
+        ? fallbackCat
+        : 'Mes sons';
+
+    const audioFiles = Array.from(files).filter((file) => {
+      const name = (file.name || '').toLowerCase();
+      return (
+        file.type.startsWith('audio/') ||
+        /\.(mp3|wav|ogg|m4a|flac|aac|webm|opus)$/.test(name)
+      );
+    });
+
+    if (audioFiles.length === 0) return;
+
     const newSounds = [];
-    Array.from(files).forEach((file, i) => {
+    audioFiles.forEach((file, i) => {
       const url = URL.createObjectURL(file);
       const fileName = file.name.replace(/\.[^/.]+$/, "");
       newSounds.push({
-        id: `sound-${Date.now()}-${i}`,
+        id: `sound-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
         title: fileName,
         artist: '',
         url: url,
         filePath: file.path || '',
         duration: '...',
         hotkey: '',
-        category: activeCategory === 'Tous les sons' ? 'Mes sons' : activeCategory,
+        category: targetCat,
         addedOn: new Date().toISOString().split('T')[0],
         volumeMultiplier: 1.0,
       });
@@ -683,13 +708,185 @@ export default function App() {
         const m = Math.floor(tempAudio.duration / 60);
         const s = Math.floor(tempAudio.duration % 60);
         const formatted = `${m}:${s < 10 ? '0' : ''}${s}`;
-        setSounds((prev) =>
-          prev.map((snd) => (snd.url === url ? { ...snd, duration: formatted } : snd))
+        setSounds(
+          (prev) => prev.map((snd) => (snd.url === url ? { ...snd, duration: formatted } : snd)),
+          targetProfileId
         );
       });
     });
 
-    setSounds((prev) => [...prev, ...newSounds]);
+    setSounds((prev) => [...prev, ...newSounds], targetProfileId);
+    if (targetCat && !targetProfileObj?.categories?.includes(targetCat)) {
+      setCategories((prev) => [...prev, targetCat], targetProfileId);
+    }
+
+    if (options.targetProfileId || options.targetCategory) {
+      const targetName = targetProfileObj?.name || 'Page';
+      showToast(
+        `${newSounds.length} son${newSounds.length > 1 ? 's' : ''} ajouté${newSounds.length > 1 ? 's' : ''} dans ${targetName} (${targetCat})`,
+        'success'
+      );
+    }
+  };
+
+  // --- Profiles / Pages & Advanced Drag & Drop Handlers ---
+  const handleSelectProfile = (profileId, notify = false) => {
+    const target = profiles.find((p) => p.id === profileId);
+    if (!target) return;
+    setActiveProfileId(target.id);
+    if (!target.categories.includes(activeCategory)) {
+      setActiveCategory('Tous les sons');
+    }
+    if (notify) {
+      showToast(`Page active : ${target.icon} ${target.name}`, 'info');
+    }
+  };
+
+  const handleSaveProfile = ({ name, icon, color, hotkey, cloneCurrent }) => {
+    if (profileModalState.mode === 'edit' && profileModalState.profile) {
+      const targetId = profileModalState.profile.id;
+      updateProfileById(targetId, (p) => ({ ...p, name, icon, color, hotkey }));
+      showToast(`Page "${icon} ${name}" mise à jour !`, 'success');
+      return;
+    }
+
+    const now = Date.now();
+    const newId = `profile-${now}`;
+    const clonedSounds = cloneCurrent
+      ? sounds.map((s, idx) => ({ ...s, id: `${s.id}-copy-${now}-${idx}` }))
+      : [];
+    const clonedCategories = cloneCurrent ? [...categories] : [...DEFAULT_CATEGORIES];
+
+    const newProfile = {
+      id: newId,
+      name,
+      icon,
+      color,
+      hotkey,
+      sounds: clonedSounds,
+      categories: normalizeCategories(clonedCategories),
+    };
+
+    setProfiles((prev) => [...prev, newProfile]);
+    setActiveProfileId(newId);
+    setActiveCategory('Tous les sons');
+    showToast(`Page "${icon} ${name}" créée !`, 'success');
+  };
+
+  const handleDuplicateProfile = (profileId) => {
+    const source = profiles.find((p) => p.id === profileId);
+    if (!source) return;
+    const now = Date.now();
+    const newId = `profile-${now}`;
+    const copy = {
+      ...source,
+      id: newId,
+      name: `${source.name} (copie)`,
+      hotkey: '',
+      sounds: source.sounds.map((s, idx) => ({ ...s, id: `${s.id}-copy-${now}-${idx}` })),
+      categories: [...source.categories],
+    };
+    setProfiles((prev) => [...prev, copy]);
+    setActiveProfileId(newId);
+    setActiveCategory('Tous les sons');
+    showToast(`Page "${source.name}" dupliquée !`, 'success');
+  };
+
+  const handleDeleteProfile = (profileId) => {
+    if (profiles.length <= 1) return;
+    const target = profiles.find((p) => p.id === profileId);
+    const remaining = profiles.filter((p) => p.id !== profileId);
+    setProfiles(remaining);
+    if (activeProfile?.id === profileId && remaining[0]) {
+      setActiveProfileId(remaining[0].id);
+      setActiveCategory('Tous les sons');
+    }
+    if (target) {
+      showToast(`Page "${target.name}" supprimée.`, 'info');
+    }
+  };
+
+  const handleReorderProfiles = (draggedId, targetId, position) => {
+    setProfiles((prev) => moveItemById(prev, draggedId, targetId, position));
+  };
+
+  const handleReorderSound = (draggedId, targetId, position) => {
+    setSounds((prev) => moveItemById(prev, draggedId, targetId, position));
+  };
+
+  const handleDropSoundToCategory = (soundId, targetCategory) => {
+    const soundObj = sounds.find((s) => s.id === soundId);
+    if (!soundObj || soundObj.category === targetCategory) return;
+    setSounds((prev) =>
+      prev.map((s) => (s.id === soundId ? { ...s, category: targetCategory } : s))
+    );
+    showToast(`"${soundObj.title}" classé dans "${targetCategory}"`, 'success');
+  };
+
+  const handleDropSoundToProfile = (soundId, targetProfileId, isCopy) => {
+    const sourceProfileId = activeProfile?.id;
+    const soundObj = sounds.find((s) => s.id === soundId);
+    const targetProfile = profiles.find((p) => p.id === targetProfileId);
+    if (!soundObj || !targetProfile) return;
+
+    const targetCat = targetProfile.categories.includes(soundObj.category)
+      ? soundObj.category
+      : 'Mes sons';
+
+    if (isCopy) {
+      const cloned = {
+        ...soundObj,
+        id: `sound-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        category: targetCat,
+      };
+      setSounds((prev) => [cloned, ...prev], targetProfileId);
+      showToast(`"${soundObj.title}" copié vers ${targetProfile.icon} ${targetProfile.name}`, 'success');
+    } else if (targetProfileId !== sourceProfileId) {
+      const moved = { ...soundObj, category: targetCat };
+      setProfiles((prev) =>
+        prev.map((p) => {
+          if (p.id === sourceProfileId) {
+            return { ...p, sounds: p.sounds.filter((s) => s.id !== soundId) };
+          }
+          if (p.id === targetProfileId) {
+            return { ...p, sounds: [moved, ...p.sounds] };
+          }
+          return p;
+        })
+      );
+      showToast(`"${soundObj.title}" déplacé vers ${targetProfile.icon} ${targetProfile.name}`, 'success');
+    }
+  };
+
+  const handleAddCategory = (catName) => {
+    if (categories.includes(catName)) {
+      setActiveCategory(catName);
+      return;
+    }
+    setCategories((prev) => [...prev, catName]);
+    setActiveCategory(catName);
+    showToast(`Catégorie "${catName}" ajoutée !`, 'success');
+  };
+
+  const handleDeleteCategory = (catName) => {
+    if (catName === 'Tous les sons' || catName === 'Mes sons') return;
+    setSounds((prev) =>
+      prev.map((s) => (s.category === catName ? { ...s, category: 'Mes sons' } : s))
+    );
+    setCategories((prev) => prev.filter((c) => c !== catName));
+    if (activeCategory === catName) {
+      setActiveCategory('Tous les sons');
+    }
+    showToast(`Catégorie "${catName}" supprimée (sons déplacés dans Mes sons).`, 'info');
+  };
+
+  const handleReorderCategories = (draggedName, targetName, position) => {
+    if (draggedName === 'Tous les sons' || targetName === 'Tous les sons') return;
+    setCategories((prev) =>
+      normalizeCategories(
+        moveItemById(prev, draggedName, targetName, position, (item) => item)
+      )
+    );
   };
 
   const handleImportFromMyInstants = (instantSound) => {
@@ -765,12 +962,24 @@ export default function App() {
 
   return (
     <div
-      onDragOver={(e) => { e.preventDefault(); setIsDragging(true); }}
-      onDragLeave={() => setIsDragging(false)}
+      onDragOver={(e) => {
+        if (!activeDrag && isExternalFileDrag(e.dataTransfer)) {
+          e.preventDefault();
+          setIsDragging(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) {
+          setIsDragging(false);
+        }
+      }}
       onDrop={(e) => {
         e.preventDefault();
         setIsDragging(false);
-        if (e.dataTransfer.files) handleAddFiles(e.dataTransfer.files);
+        setActiveDrag(null);
+        if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+          handleAddFiles(e.dataTransfer.files);
+        }
       }}
       className="flex flex-col h-screen max-h-screen bg-[#080a10] text-slate-100 overflow-hidden relative font-['Plus_Jakarta_Sans',sans-serif]"
     >
@@ -779,7 +988,10 @@ export default function App() {
         <div className="absolute inset-0 z-50 bg-[#080a10]/90 backdrop-blur-md border-2 border-dashed border-indigo-500 flex flex-col items-center justify-center pointer-events-none animate-in fade-in">
           <Upload className="w-12 h-12 text-indigo-400 animate-bounce mb-2" />
           <h2 className="text-xl font-bold text-white mb-1">Déposez vos fichiers audio ici</h2>
-          <p className="text-xs text-slate-400">MP3, WAV, OGG, M4A, FLAC acceptés</p>
+          <p className="text-xs text-slate-400 mb-2">MP3, WAV, OGG, M4A, FLAC acceptés</p>
+          <span className="text-[11px] font-medium px-3 py-1 rounded-full bg-indigo-500/20 border border-indigo-500/40 text-indigo-200">
+            Destination : {activeProfile?.icon} {activeProfile?.name} • {activeCategory === 'Tous les sons' ? 'Mes sons' : activeCategory}
+          </span>
         </div>
       )}
 
@@ -1002,35 +1214,42 @@ export default function App() {
         </div>
       )}
 
+      {/* PROFILES / PAGES BAR */}
+      {(viewMode === 'grid' || viewMode === 'table') && (
+        <ProfileBar
+          profiles={profiles}
+          activeProfileId={activeProfile?.id}
+          onSelectProfile={(id) => handleSelectProfile(id, false)}
+          onCreateProfile={() => setProfileModalState({ isOpen: true, mode: 'create', profile: null })}
+          onEditProfile={(profile) => setProfileModalState({ isOpen: true, mode: 'edit', profile })}
+          onReorderProfiles={handleReorderProfiles}
+          onDropSoundToProfile={handleDropSoundToProfile}
+          onDropFilesToProfile={(files, targetProfileId) => handleAddFiles(files, { targetProfileId })}
+          activeDrag={activeDrag}
+          onDragStartProfile={(id) => setActiveDrag({ type: 'profile', id })}
+          onDragEnd={() => setActiveDrag(null)}
+        />
+      )}
+
       {/* COMPACT STUDIO TOOLBAR STRIP (Categories + Search + Instant Replay Clipper) */}
       {(viewMode === 'grid' || viewMode === 'table') && (
         <div className="px-4 py-2 bg-[#0b0e17]/80 border-b border-white/[0.06] flex items-center justify-between gap-3 shrink-0 flex-wrap sm:flex-nowrap">
           
-          {/* Left: Category Navigation */}
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5 max-w-full">
-            {categories.map((cat) => {
-              const count = cat === 'Tous les sons' ? sounds.length : sounds.filter(s => s.category === cat).length;
-              const isActive = activeCategory === cat;
-              return (
-                <button
-                  key={cat}
-                  onClick={() => setActiveCategory(cat)}
-                  className={`px-2.5 py-1 rounded-lg text-xs font-medium whitespace-nowrap transition-all flex items-center gap-1.5 cursor-pointer ${
-                    isActive
-                      ? 'bg-indigo-600 text-white shadow-xs'
-                      : 'bg-white/[0.03] hover:bg-white/[0.06] text-slate-400 hover:text-slate-200 border border-white/[0.04]'
-                  }`}
-                >
-                  <span>{cat}</span>
-                  <span className={`text-[10px] px-1.5 rounded-full ${
-                    isActive ? 'bg-indigo-800 text-indigo-200' : 'bg-black/40 text-slate-500'
-                  }`}>
-                    {count}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+          {/* Left: Category Navigation (with Drag & Drop support) */}
+          <CategoryBar
+            categories={categories}
+            sounds={sounds}
+            activeCategory={activeCategory}
+            onSelectCategory={setActiveCategory}
+            onAddCategory={handleAddCategory}
+            onDeleteCategory={handleDeleteCategory}
+            onReorderCategories={handleReorderCategories}
+            onDropSoundToCategory={handleDropSoundToCategory}
+            onDropFilesToCategory={(files, targetCategory) => handleAddFiles(files, { targetCategory })}
+            activeDrag={activeDrag}
+            onDragStartCategory={(name) => setActiveDrag({ type: 'category', name })}
+            onDragEnd={() => setActiveDrag(null)}
+          />
 
           {/* Right Group: Search + Integrated Clipper Capsule */}
           <div className="flex items-center gap-2 shrink-0">
@@ -1196,6 +1415,10 @@ export default function App() {
             onTrimSound={(sound) => setTrimmingSound(sound)}
             onExportSound={handleExportSound}
             onAddSoundClick={() => fileInputRef.current?.click()}
+            activeDrag={activeDrag}
+            onDragStartSound={(id) => setActiveDrag({ type: 'sound', id })}
+            onDragEnd={() => setActiveDrag(null)}
+            onReorderSound={handleReorderSound}
           />
         ) : (
           <SoundListTable
@@ -1208,6 +1431,10 @@ export default function App() {
             onDeleteSound={(id) => setSounds((prev) => prev.filter((s) => s.id !== id))}
             onTrimSound={(sound) => setTrimmingSound(sound)}
             onExportSound={handleExportSound}
+            activeDrag={activeDrag}
+            onDragStartSound={(id) => setActiveDrag({ type: 'sound', id })}
+            onDragEnd={() => setActiveDrag(null)}
+            onReorderSound={handleReorderSound}
           />
         )}
       </main>
@@ -1302,6 +1529,17 @@ export default function App() {
           setSounds((prev) => [newSound, ...prev]);
           showToast(`Remix ajouté à votre bibliothèque : ${newSound.title}`, 'success');
         }}
+      />
+
+      <ProfileModal
+        isOpen={profileModalState.isOpen}
+        mode={profileModalState.mode}
+        profile={profileModalState.profile}
+        canDelete={profiles.length > 1}
+        onClose={() => setProfileModalState({ isOpen: false, mode: 'create', profile: null })}
+        onSave={handleSaveProfile}
+        onDuplicate={handleDuplicateProfile}
+        onDelete={handleDeleteProfile}
       />
     </div>
   );
