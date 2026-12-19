@@ -56,6 +56,7 @@ import {
   compactProfilesForStorage,
   safePersistToLocalStorage,
 } from './utils/profileStorage';
+import { hasSoundImage, isVoicemodSound } from './utils/soundImage';
 
 export default function App() {
   const [profiles, setProfiles] = useState(() => loadInitialProfiles());
@@ -198,6 +199,9 @@ export default function App() {
   const [activeDrag, setActiveDrag] = useState(null);
   const fileInputRef = useRef(null);
   const isDiskLoadedRef = useRef(false);
+  const [isDiskLoaded, setIsDiskLoaded] = useState(false);
+  const logoBackfillAttemptedRef = useRef(new Set());
+  const logoBackfillRunningRef = useRef(false);
 
   // Hydrate full library from %APPDATA%/FreePad/library.json (no 5MB localStorage limit)
   useEffect(() => {
@@ -205,6 +209,7 @@ export default function App() {
     const hydrateFromDisk = async () => {
       if (!window.electronAPI?.loadLibraryData) {
         isDiskLoadedRef.current = true;
+        setIsDiskLoaded(true);
         return;
       }
       try {
@@ -226,9 +231,11 @@ export default function App() {
             setActiveProfileId(res.data.activeProfileId);
           }
           isDiskLoadedRef.current = true;
+          setIsDiskLoaded(true);
         } else {
           // First run after upgrade: migrate current localStorage state to library.json
           isDiskLoadedRef.current = true;
+          setIsDiskLoaded(true);
           const compacted = compactProfilesForStorage(profiles);
           window.electronAPI.saveLibraryData?.({
             profiles: compacted,
@@ -238,6 +245,7 @@ export default function App() {
       } catch (e) {
         console.warn('hydrateFromDisk error:', e);
         isDiskLoadedRef.current = true;
+        setIsDiskLoaded(true);
       }
     };
     hydrateFromDisk();
@@ -245,6 +253,79 @@ export default function App() {
       mounted = false;
     };
   }, []);
+
+  // Automatically recover and cache missing logos for existing Voicemod sounds
+  useEffect(() => {
+    if (!isDiskLoaded || logoBackfillRunningRef.current) return;
+    if (!window.electronAPI?.resolveVoicemodImage) return;
+
+    const missing = [];
+    for (const profile of profiles) {
+      for (const sound of profile.sounds || []) {
+        if (
+          isVoicemodSound(sound) &&
+          !hasSoundImage(sound) &&
+          !logoBackfillAttemptedRef.current.has(sound.id)
+        ) {
+          missing.push({ profileId: profile.id, sound });
+        }
+      }
+    }
+
+    if (missing.length === 0) return;
+
+    logoBackfillRunningRef.current = true;
+    missing.forEach((item) => logoBackfillAttemptedRef.current.add(item.sound.id));
+
+    (async () => {
+      let updatedCount = 0;
+      try {
+        for (const item of missing) {
+          try {
+            const res = await window.electronAPI.resolveVoicemodImage({
+              title: item.sound.title,
+              duration: item.sound.duration,
+              sourceUrl: item.sound.sourceUrl,
+              voicemodId: item.sound.voicemodId,
+            });
+            if (res?.success && (res.imagePath || res.remoteImageUrl)) {
+              updatedCount++;
+              setProfiles((prev) =>
+                prev.map((p) => {
+                  if (p.id !== item.profileId) return p;
+                  return {
+                    ...p,
+                    sounds: (p.sounds || []).map((s) => {
+                      if (s.id !== item.sound.id || hasSoundImage(s)) return s;
+                      return {
+                        ...s,
+                        image: res.imagePath || res.remoteImageUrl,
+                        imagePath: res.imagePath || s.imagePath || '',
+                        imageSourceUrl: res.remoteImageUrl || s.imageSourceUrl || '',
+                        voicemodId: s.voicemodId || res.voicemodId || '',
+                        sourceUrl: s.sourceUrl || res.sourceUrl || '',
+                      };
+                    }),
+                  };
+                })
+              );
+            }
+          } catch (err) {
+            console.warn('Voicemod logo backfill item warning:', err);
+          }
+          await new Promise((r) => setTimeout(r, 120));
+        }
+        if (updatedCount > 0) {
+          showToast(
+            `${updatedCount} logo${updatedCount > 1 ? 's' : ''} Voicemod ajouté${updatedCount > 1 ? 's' : ''} à votre soundboard !`,
+            'success'
+          );
+        }
+      } finally {
+        logoBackfillRunningRef.current = false;
+      }
+    })();
+  }, [isDiskLoaded, profiles]);
 
   useEffect(() => {
     const compacted = compactProfilesForStorage(profiles);

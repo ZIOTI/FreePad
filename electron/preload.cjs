@@ -35,6 +35,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Voicemod Tuna Soundboard API
   searchVoicemod: (opts) => ipcRenderer.invoke('search-voicemod', opts),
+  saveSoundImage: (opts) => ipcRenderer.invoke('save-sound-image', opts),
+  resolveVoicemodImage: (opts) => ipcRenderer.invoke('resolve-voicemod-image', opts),
 
   // FreePad Native APO Driver Direct Injection
   checkApoStatus: () => ipcRenderer.invoke('check-apo-status'),

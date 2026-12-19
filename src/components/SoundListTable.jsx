@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { Play, Pause, Trash2, Music2, Scissors, Download, GripVertical } from 'lucide-react';
+import SoundLogo from './SoundLogo';
+import { hasSoundImage } from '../utils/soundImage';
 
 export default function SoundListTable({
   sounds,
@@ -130,7 +132,23 @@ export default function SoundListTable({
                     </td>
 
                     <td className="py-2 px-3.5 font-medium text-slate-200">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2.5">
+                        {hasSoundImage(sound) && (
+                          <div className={`w-8 h-8 rounded-lg overflow-hidden shrink-0 bg-slate-950 border ${
+                            isThisPlaying ? 'border-indigo-400 ring-1 ring-indigo-400/50' : 'border-white/10'
+                          }`}>
+                            <SoundLogo
+                              sound={sound}
+                              alt={sound.title}
+                              className="w-full h-full object-cover"
+                              fallback={
+                                <div className="w-full h-full flex items-center justify-center text-slate-500">
+                                  <Music2 className="w-3.5 h-3.5" />
+                                </div>
+                              }
+                            />
+                          </div>
+                        )}
                         {(sound.isClip || sound.category === 'Mes Clips') && (
                           <span className="font-mono text-[9px] font-bold px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/30 text-rose-300 flex items-center gap-0.5">
                             <Scissors className="w-2.5 h-2.5" /> CLIP

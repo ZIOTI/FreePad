@@ -1,6 +1,8 @@
 import React from 'react';
 import { Volume2, VolumeX, Mic, MicOff, Shield, ShieldCheck, Repeat, Square, Play, Pause, Crown, Radio } from 'lucide-react';
 import soundEngine from '../audio/SoundEngine';
+import SoundLogo from './SoundLogo';
+import { hasSoundImage } from '../utils/soundImage';
 
 export default function VolumeControls({
   headphonesVol,
@@ -96,28 +98,39 @@ export default function VolumeControls({
         </div>
 
         {/* Center: Track Progress & Info */}
-        <div className="flex-1 min-w-[200px] max-w-xl bg-black/40 rounded-xl px-3 py-1.5 border border-white/[0.06] flex flex-col justify-center">
-          <div className="flex items-center justify-between text-xs mb-1">
-            <span className="font-medium text-slate-200 truncate max-w-[220px]">
-              {currentSound ? currentSound.title : 'Aucun son en cours'}
-            </span>
-            <span className="font-mono text-[11px] text-slate-400 shrink-0">
-              {formatTime(currentTime)} / {formatTime(duration)}
-            </span>
-          </div>
-          {/* Progress bar */}
-          <div
-            className="w-full bg-slate-800/80 h-1.5 rounded-full overflow-hidden cursor-pointer relative"
-            onClick={(e) => {
-              const rect = e.currentTarget.getBoundingClientRect();
-              const percent = (e.clientX - rect.left) / rect.width;
-              if (currentSound) soundEngine.seek(percent, currentSound);
-            }}
-          >
+        <div className="flex-1 min-w-[200px] max-w-xl bg-black/40 rounded-xl px-3 py-1.5 border border-white/[0.06] flex items-center gap-2.5">
+          {currentSound && hasSoundImage(currentSound) && (
+            <div className="w-8 h-8 rounded-lg overflow-hidden shrink-0 bg-slate-950 border border-white/10 shadow-sm">
+              <SoundLogo
+                sound={currentSound}
+                alt={currentSound.title}
+                className="w-full h-full object-cover"
+              />
+            </div>
+          )}
+          <div className="flex-1 min-w-0 flex flex-col justify-center">
+            <div className="flex items-center justify-between text-xs mb-1">
+              <span className="font-medium text-slate-200 truncate max-w-[220px]">
+                {currentSound ? currentSound.title : 'Aucun son en cours'}
+              </span>
+              <span className="font-mono text-[11px] text-slate-400 shrink-0">
+                {formatTime(currentTime)} / {formatTime(duration)}
+              </span>
+            </div>
+            {/* Progress bar */}
             <div
-              className="bg-gradient-to-r from-indigo-500 via-cyan-400 to-indigo-400 h-full rounded-full transition-all duration-75"
-              style={{ width: `${progressPercent}%` }}
-            />
+              className="w-full bg-slate-800/80 h-1.5 rounded-full overflow-hidden cursor-pointer relative"
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                const percent = (e.clientX - rect.left) / rect.width;
+                if (currentSound) soundEngine.seek(percent, currentSound);
+              }}
+            >
+              <div
+                className="bg-gradient-to-r from-indigo-500 via-cyan-400 to-indigo-400 h-full rounded-full transition-all duration-75"
+                style={{ width: `${progressPercent}%` }}
+              />
+            </div>
           </div>
         </div>
 

@@ -2,6 +2,7 @@ const { app, BrowserWindow, globalShortcut, ipcMain, dialog, session, desktopCap
 const path = require('path');
 const fs = require('fs');
 const net = require('net');
+const crypto = require('crypto');
 const { fileURLToPath } = require('url');
 const { spawn, exec, execSync } = require('child_process');
 const { autoUpdater } = require('electron-updater');
@@ -1021,8 +1022,167 @@ ipcMain.handle('get-recent-myinstants', async (event, { page = 1 }) => {
 });
 
 // ==========================================
-// 4. VOICEMOD TUNA SOUNDBOARD API
+// 4. VOICEMOD TUNA SOUNDBOARD API & LOGO CACHE
 // ==========================================
+const ALLOWED_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif']);
+
+function getImageExtFromResponse(imageUrl, contentType = '') {
+  try {
+    const pathname = new URL(imageUrl).pathname || '';
+    const ext = path.extname(pathname).toLowerCase();
+    if (ALLOWED_IMAGE_EXTS.has(ext)) return ext;
+  } catch {}
+  const ct = (contentType || '').toLowerCase();
+  if (ct.includes('webp')) return '.webp';
+  if (ct.includes('png')) return '.png';
+  if (ct.includes('gif')) return '.gif';
+  return '.jpg';
+}
+
+function parseDurationToSeconds(durationStr) {
+  if (typeof durationStr === 'number' && Number.isFinite(durationStr) && durationStr > 0) {
+    return durationStr;
+  }
+  if (!durationStr || typeof durationStr !== 'string') return null;
+  const trimmed = durationStr.trim();
+  if (!trimmed || trimmed === '...') return null;
+  const parts = trimmed.split(':').map((p) => Number(p));
+  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return null;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return null;
+}
+
+function normalizeVoicemodTitle(str) {
+  return String(str || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+function extractVoicemodSoundId(sourceUrl) {
+  if (!sourceUrl || typeof sourceUrl !== 'string') return null;
+  const match = sourceUrl.match(/voicemod\.net\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-/i);
+  return match ? match[1] : null;
+}
+
+function pickBestVoicemodMatch(items, title, targetSec) {
+  if (!Array.isArray(items) || items.length === 0) return null;
+  const rawTitle = String(title || '').trim();
+  const targetNorm = normalizeVoicemodTitle(rawTitle);
+  const targetLoose = targetNorm.replace(/[^a-z0-9]+/g, ' ').trim();
+  if (!targetNorm) return null;
+
+  let best = null;
+  let bestScore = -Infinity;
+
+  for (const item of items) {
+    const imgUrl = item?.thumbnailM || item?.imagePath || item?.thumbnailS;
+    if (!imgUrl || typeof imgUrl !== 'string') continue;
+
+    const itemRawTitle = String(item.title || '').trim();
+    const itemNorm = normalizeVoicemodTitle(itemRawTitle);
+    const itemLoose = itemNorm.replace(/[^a-z0-9]+/g, ' ').trim();
+    const itemSec = item.properties?.duration ? item.properties.duration / 1000 : null;
+    const durDiff = (targetSec !== null && itemSec !== null) ? Math.abs(targetSec - itemSec) : null;
+
+    const exactTitle = itemNorm === targetNorm;
+    const looseTitle = !exactTitle && itemLoose === targetLoose && targetLoose.length > 0;
+    const containsTitle = !exactTitle && !looseTitle && targetLoose.length >= 4 && itemLoose.includes(targetLoose);
+
+    // Gate out weak matches so we never attach an unrelated logo
+    if (exactTitle || looseTitle) {
+      if (durDiff !== null && durDiff > 2.5) continue;
+    } else if (containsTitle) {
+      if (durDiff === null || durDiff > 1.0) continue;
+    } else {
+      continue;
+    }
+
+    let score = 0;
+    if (exactTitle) score += 1000;
+    else if (looseTitle) score += 800;
+    else score += 450;
+
+    if (itemRawTitle === rawTitle) score += 150;
+
+    if (durDiff !== null) {
+      if (durDiff <= 0.6) score += 500;
+      else if (durDiff <= 1.2) score += 350;
+      else if (durDiff <= 2.2) score += 180;
+    }
+
+    const plays = item.stats?.playedCount || 0;
+    score += Math.min(50, Math.log10(plays + 1) * 8);
+
+    if (score > bestScore) {
+      bestScore = score;
+      best = item;
+    }
+  }
+
+  return best;
+}
+
+async function downloadSoundImageToCache(imageUrl, titleHint = 'voicemod') {
+  if (!imageUrl || typeof imageUrl !== 'string' || !/^https?:\/\//i.test(imageUrl)) {
+    return { success: false, error: 'URL image invalide' };
+  }
+
+  const imagesDir = path.join(app.getPath('userData'), 'sounds', 'images');
+  if (!fs.existsSync(imagesDir)) {
+    fs.mkdirSync(imagesDir, { recursive: true });
+  }
+
+  const hash = crypto.createHash('sha1').update(imageUrl).digest('hex').slice(0, 12);
+  const safeName = String(titleHint || 'voicemod')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '_')
+    .replace(/_+/g, '_')
+    .replace(/^_|_$/g, '')
+    .slice(0, 28) || 'voicemod';
+
+  // Reuse cached file if already downloaded for this URL
+  const existing = fs.readdirSync(imagesDir).find((f) => f.includes(`_${hash}.`));
+  if (existing) {
+    const existingPath = path.join(imagesDir, existing);
+    try {
+      if (fs.statSync(existingPath).size > 0) {
+        return { success: true, imagePath: existingPath, remoteImageUrl: imageUrl };
+      }
+    } catch {}
+  }
+
+  const resp = await fetch(imageUrl, {
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+    }
+  });
+  if (!resp.ok) {
+    throw new Error(`HTTP image error ${resp.status}`);
+  }
+
+  const contentType = resp.headers.get('content-type') || '';
+  if (contentType && !contentType.toLowerCase().startsWith('image/')) {
+    throw new Error(`Type de fichier non-image: ${contentType}`);
+  }
+
+  const arrayBuffer = await resp.arrayBuffer();
+  const buffer = Buffer.from(arrayBuffer);
+  if (buffer.length === 0 || buffer.length > 5 * 1024 * 1024) {
+    throw new Error('Taille image invalide');
+  }
+
+  const ext = getImageExtFromResponse(imageUrl, contentType);
+  const fileName = `${safeName}_${hash}${ext}`;
+  const imagePath = path.join(imagesDir, fileName);
+  fs.writeFileSync(imagePath, buffer);
+
+  return { success: true, imagePath, remoteImageUrl: imageUrl };
+}
+
 ipcMain.handle('search-voicemod', async (event, { query = '', page = 1, size = 24 }) => {
   try {
     const cleanQuery = query ? query.trim() : '';
@@ -1040,10 +1200,12 @@ ipcMain.handle('search-voicemod', async (event, { query = '', page = 1, size = 2
       const s = durSec % 60;
       return {
         id: `voicemod-${item.id}`,
+        voicemodId: item.id,
         title: item.title,
         url: item.path,
         oggUrl: item.oggPath,
-        image: item.imagePath || item.thumbnailM || item.thumbnailS,
+        image: item.thumbnailM || item.imagePath || item.thumbnailS,
+        imageFull: item.imagePath || item.thumbnailM || item.thumbnailS,
         duration: `${m}:${s < 10 ? '0' : ''}${s}`,
         category: item.category ? (item.category.charAt(0).toUpperCase() + item.category.slice(1)) : 'Voicemod',
         likes: item.social?.likeCount || 0,
@@ -1062,6 +1224,80 @@ ipcMain.handle('search-voicemod', async (event, { query = '', page = 1, size = 2
   } catch (err) {
     console.error('search-voicemod error:', err.message);
     return { success: false, error: err.message, sounds: [] };
+  }
+});
+
+ipcMain.handle('save-sound-image', async (event, { imageUrl, title }) => {
+  try {
+    return await downloadSoundImageToCache(imageUrl, title);
+  } catch (err) {
+    console.warn('save-sound-image error:', err.message);
+    return { success: false, error: err.message };
+  }
+});
+
+ipcMain.handle('resolve-voicemod-image', async (event, { title, duration, sourceUrl, voicemodId }) => {
+  try {
+    let matchedItem = null;
+    const directId = voicemodId || extractVoicemodSoundId(sourceUrl);
+
+    if (directId) {
+      try {
+        const directResp = await fetch(`https://tuna-api.voicemod.net/v1/sounds/${encodeURIComponent(directId)}`, {
+          headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' }
+        });
+        if (directResp.ok) {
+          const item = await directResp.json();
+          if (item && (item.thumbnailM || item.imagePath || item.thumbnailS)) {
+            matchedItem = item;
+          }
+        }
+      } catch (e) {
+        console.warn('resolve-voicemod-image direct lookup warning:', e.message);
+      }
+    }
+
+    if (!matchedItem && title && String(title).trim()) {
+      const targetSec = parseDurationToSeconds(duration);
+      const searchUrl = `https://tuna-api.voicemod.net/v1/sounds/search?search=${encodeURIComponent(String(title).trim())}&page=1&size=30`;
+      const resp = await fetch(searchUrl, {
+        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' }
+      });
+      if (resp.ok) {
+        const data = await resp.json();
+        matchedItem = pickBestVoicemodMatch(data.items || [], title, targetSec);
+      }
+    }
+
+    if (!matchedItem) {
+      return { success: false, notFound: true };
+    }
+
+    const remoteImageUrl = matchedItem.thumbnailM || matchedItem.imagePath || matchedItem.thumbnailS;
+    if (!remoteImageUrl) {
+      return { success: false, notFound: true };
+    }
+
+    let imagePath = '';
+    try {
+      const cached = await downloadSoundImageToCache(remoteImageUrl, matchedItem.title || title);
+      if (cached?.success && cached.imagePath) {
+        imagePath = cached.imagePath;
+      }
+    } catch (cacheErr) {
+      console.warn('resolve-voicemod-image cache warning:', cacheErr.message);
+    }
+
+    return {
+      success: true,
+      imagePath,
+      remoteImageUrl,
+      voicemodId: matchedItem.id || directId || '',
+      sourceUrl: matchedItem.path || sourceUrl || ''
+    };
+  } catch (err) {
+    console.warn('resolve-voicemod-image error:', err.message);
+    return { success: false, error: err.message };
   }
 });
 

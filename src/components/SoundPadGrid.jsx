@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
 import { Play, Pause, Keyboard, Trash2, Scissors, Download, Plus, GripVertical } from 'lucide-react';
+import SoundLogo from './SoundLogo';
+import { hasSoundImage } from '../utils/soundImage';
 
 export default function SoundPadGrid({
   sounds,
@@ -161,21 +163,67 @@ export default function SoundPadGrid({
               </div>
             </div>
 
-            {/* Center: Play status & Title */}
+            {/* Center: Logo / Play status & Title */}
             <div className="flex flex-col items-center justify-center text-center my-1.5 z-10">
-              <div
-                className={`w-7 h-7 rounded-lg flex items-center justify-center mb-1 transition-transform group-hover:scale-105 ${
-                  isThisPlaying
-                    ? 'bg-indigo-500 text-white shadow-md shadow-indigo-500/40 animate-pulse'
-                    : 'bg-white/[0.04] text-slate-400 border border-white/[0.08] group-hover:text-white group-hover:border-indigo-500/40'
-                }`}
-              >
-                {isThisPlaying ? (
-                  <Pause className="w-3.5 h-3.5 fill-current" />
-                ) : (
-                  <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
-                )}
-              </div>
+              {hasSoundImage(sound) ? (
+                <div
+                  className={`relative w-14 h-14 rounded-xl overflow-hidden mb-1.5 shrink-0 bg-slate-950/90 transition-all duration-150 group-hover:scale-105 ${
+                    isThisPlaying
+                      ? 'ring-2 ring-indigo-400 shadow-lg shadow-indigo-500/40'
+                      : 'ring-1 ring-white/10 shadow-md shadow-black/40 group-hover:ring-indigo-400/60'
+                  }`}
+                >
+                  <SoundLogo
+                    sound={sound}
+                    alt={sound.title}
+                    className="w-full h-full object-cover"
+                    fallback={
+                      <div className="w-full h-full flex items-center justify-center bg-white/[0.04] text-slate-400">
+                        {isThisPlaying ? (
+                          <Pause className="w-5 h-5 fill-current text-indigo-400" />
+                        ) : (
+                          <Play className="w-5 h-5 fill-current ml-0.5" />
+                        )}
+                      </div>
+                    }
+                  />
+                  <div
+                    className={`absolute inset-0 flex items-center justify-center transition-opacity ${
+                      isThisPlaying
+                        ? 'opacity-100 bg-indigo-950/55'
+                        : 'opacity-0 group-hover:opacity-100 bg-black/45'
+                    }`}
+                  >
+                    <div
+                      className={`w-7 h-7 rounded-full flex items-center justify-center ${
+                        isThisPlaying
+                          ? 'bg-indigo-500 text-white shadow-md shadow-indigo-500/50 animate-pulse'
+                          : 'bg-white/90 text-slate-950 shadow-sm'
+                      }`}
+                    >
+                      {isThisPlaying ? (
+                        <Pause className="w-3.5 h-3.5 fill-current" />
+                      ) : (
+                        <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div
+                  className={`w-7 h-7 rounded-lg flex items-center justify-center mb-1 transition-transform group-hover:scale-105 ${
+                    isThisPlaying
+                      ? 'bg-indigo-500 text-white shadow-md shadow-indigo-500/40 animate-pulse'
+                      : 'bg-white/[0.04] text-slate-400 border border-white/[0.08] group-hover:text-white group-hover:border-indigo-500/40'
+                  }`}
+                >
+                  {isThisPlaying ? (
+                    <Pause className="w-3.5 h-3.5 fill-current" />
+                  ) : (
+                    <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                  )}
+                </div>
+              )}
               <span className={`text-xs font-medium line-clamp-2 leading-snug px-1 ${
                 isThisPlaying ? 'text-white font-semibold' : 'text-slate-300 group-hover:text-white'
               }`}>

@@ -17,6 +17,7 @@ import {
   Music2
 } from 'lucide-react';
 import soundEngine from '../audio/SoundEngine';
+import SoundLogo from './SoundLogo';
 
 const QUICK_CATEGORIES = [
   { label: '🔥 Tendances', query: '' },
@@ -63,9 +64,11 @@ export default function VoicemodTab({ onImportSound, existingSoundUrls = [] }) {
           const s = durSec % 60;
           return {
             id: `voicemod-${item.id}`,
+            voicemodId: item.id,
             title: item.title,
             url: item.path,
-            image: item.imagePath || item.thumbnailM,
+            image: item.thumbnailM || item.imagePath || item.thumbnailS,
+            imageFull: item.imagePath || item.thumbnailM || item.thumbnailS,
             duration: `${m}:${s < 10 ? '0' : ''}${s}`,
             category: item.category ? (item.category.charAt(0).toUpperCase() + item.category.slice(1)) : 'Voicemod',
             likes: item.social?.likeCount || 0,
@@ -138,24 +141,37 @@ export default function VoicemodTab({ onImportSound, existingSoundUrls = [] }) {
     try {
       let finalUrl = sound.url;
       let finalFilePath = '';
+      let finalImagePath = '';
+      const remoteImageUrl = sound.image || sound.imageFull || '';
 
-      if (window.electronAPI && typeof window.electronAPI.downloadSound === 'function') {
-        const res = await window.electronAPI.downloadSound({
-          url: sound.url,
-          title: sound.title
-        });
-        if (res && res.success) {
-          finalUrl = res.filePath || res.dataUrl || sound.url;
-          finalFilePath = res.filePath || '';
-        }
+      const audioJob = (window.electronAPI && typeof window.electronAPI.downloadSound === 'function')
+        ? window.electronAPI.downloadSound({ url: sound.url, title: sound.title })
+        : Promise.resolve(null);
+
+      const imageJob = (remoteImageUrl && window.electronAPI && typeof window.electronAPI.saveSoundImage === 'function')
+        ? window.electronAPI.saveSoundImage({ imageUrl: remoteImageUrl, title: sound.title }).catch(() => null)
+        : Promise.resolve(null);
+
+      const [audioRes, imgRes] = await Promise.all([audioJob, imageJob]);
+
+      if (audioRes && audioRes.success) {
+        finalUrl = audioRes.filePath || audioRes.dataUrl || sound.url;
+        finalFilePath = audioRes.filePath || '';
+      }
+      if (imgRes && imgRes.success && imgRes.imagePath) {
+        finalImagePath = imgRes.imagePath;
       }
 
       const soundboardItem = {
         id: `voicemod-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        voicemodId: sound.voicemodId || (typeof sound.id === 'string' && sound.id.startsWith('voicemod-') ? sound.id.slice('voicemod-'.length) : ''),
         title: sound.title,
         url: finalUrl,
         sourceUrl: sound.url,
         filePath: finalFilePath,
+        image: finalImagePath || remoteImageUrl,
+        imagePath: finalImagePath,
+        imageSourceUrl: remoteImageUrl,
         duration: sound.duration || '0:03',
         hotkey: '',
         category: 'Voicemod',
@@ -271,18 +287,12 @@ export default function VoicemodTab({ onImportSound, existingSoundUrls = [] }) {
                 {/* Top Row: Avatar/Image + Info */}
                 <div className="flex items-start gap-3">
                   <div className="w-12 h-12 rounded-xl bg-slate-950 border border-slate-800 overflow-hidden shrink-0 flex items-center justify-center relative shadow-inner">
-                    {sound.image ? (
-                      <img
-                        src={sound.image}
-                        alt={sound.title}
-                        className="w-full h-full object-cover"
-                        onError={(e) => {
-                          e.target.style.display = 'none';
-                        }}
-                      />
-                    ) : (
-                      <Music2 className="w-6 h-6 text-violet-400" />
-                    )}
+                    <SoundLogo
+                      src={sound.image || sound.imageFull}
+                      alt={sound.title}
+                      className="w-full h-full object-cover"
+                      fallback={<Music2 className="w-6 h-6 text-violet-400" />}
+                    />
                     {isPlayingThis && (
                       <div className="absolute inset-0 bg-cyan-950/60 flex items-center justify-center">
                         <span className="w-2.5 h-2.5 rounded-full bg-cyan-400 animate-ping" />

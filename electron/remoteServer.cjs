@@ -1,7 +1,16 @@
 const http = require('http');
 const os = require('os');
 const path = require('path');
+const fs = require('fs');
 const QRCode = require('qrcode');
+
+const IMAGE_MIME_TYPES = {
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif'
+};
 
 let server = null;
 let currentPort = 4899;
@@ -278,6 +287,15 @@ function getMobileHtml() {
       margin: 4px 0;
       filter: drop-shadow(0 2px 4px rgba(0,0,0,0.5));
     }
+    .pad-logo {
+      width: 42px;
+      height: 42px;
+      border-radius: 10px;
+      object-fit: cover;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 4px 10px rgba(0, 0, 0, 0.45);
+      margin: 2px 0;
+    }
     .pad-title {
       font-size: 11px;
       font-weight: 700;
@@ -299,7 +317,8 @@ function getMobileHtml() {
     .pad.playing .pad-playing-indicator {
       display: flex;
     }
-    .pad.playing .pad-icon {
+    .pad.playing .pad-icon,
+    .pad.playing .pad-logo {
       display: none;
     }
     .bar {
@@ -475,6 +494,29 @@ function getMobileHtml() {
       return '🎵';
     }
 
+    function escapeHtml(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function getLogoSrc(sound) {
+      if (!sound) return '';
+      if (sound.imagePath || (sound.image && !/^https?:|^data:/i.test(sound.image))) {
+        return '/api/image/' + encodeURIComponent(sound.id);
+      }
+      if (sound.imageSourceUrl && /^https?:|^data:/i.test(sound.imageSourceUrl)) {
+        return sound.imageSourceUrl;
+      }
+      if (sound.image && /^https?:|^data:/i.test(sound.image)) {
+        return sound.image;
+      }
+      return '';
+    }
+
     function renderGrid() {
       const grid = document.getElementById('padsGrid');
       const filtered = allSounds.filter(s => {
@@ -497,17 +539,24 @@ function getMobileHtml() {
       grid.innerHTML = filtered.map(sound => {
         const isPlaying = sound.id === currentPlayingId;
         const emoji = getEmojiForCategory(sound.category);
+        const logoSrc = getLogoSrc(sound);
+        const safeId = escapeHtml(sound.id);
+        const safeTitle = escapeHtml(sound.title);
+        const safeHotkey = escapeHtml(sound.hotkey || 'PAD');
+        const iconMarkup = logoSrc
+          ? \`<img class="pad-logo" src="\${escapeHtml(logoSrc)}" alt="" onerror="this.style.display='none';this.nextElementSibling.style.display='block'"><div class="pad-icon" style="display:none">\${emoji}</div>\`
+          : \`<div class="pad-icon">\${emoji}</div>\`;
         return \`
-          <div class="pad \${isPlaying ? 'playing' : ''}" onclick="playSound('\${sound.id}')" id="pad-\${sound.id}">
-            <div class="pad-hotkey">\${sound.hotkey || 'PAD'}</div>
-            <div class="pad-icon">\${emoji}</div>
+          <div class="pad \${isPlaying ? 'playing' : ''}" onclick="playSound('\${safeId}')" id="pad-\${safeId}">
+            <div class="pad-hotkey">\${safeHotkey}</div>
+            \${iconMarkup}
             <div class="pad-playing-indicator">
               <div class="bar"></div>
               <div class="bar"></div>
               <div class="bar"></div>
               <div class="bar"></div>
             </div>
-            <div class="pad-title">\${sound.title}</div>
+            <div class="pad-title">\${safeTitle}</div>
           </div>
         \`;
       }).join('');
@@ -646,6 +695,37 @@ function startRemoteServer(port = 4899, onAction = null) {
         categories: cachedCategories,
         currentPlayingId: currentPlaybackState.isPlaying ? currentPlaybackState.soundId : null
       }));
+      return;
+    }
+
+    // 3b. API Sound Logo Image (serves cached local image or redirects to CDN fallback)
+    if (url.startsWith('/api/image/') && req.method === 'GET') {
+      const rawId = url.substring('/api/image/'.length).split('?')[0];
+      const soundId = decodeURIComponent(rawId);
+      const sound = cachedSounds.find((s) => s.id === soundId);
+      const localPath = sound?.imagePath || (sound?.image && !/^https?:|^data:|^file:/i.test(sound.image) ? sound.image : '');
+      if (localPath && fs.existsSync(localPath)) {
+        const ext = path.extname(localPath).toLowerCase();
+        const mime = IMAGE_MIME_TYPES[ext];
+        if (mime) {
+          try {
+            const imgBuf = fs.readFileSync(localPath);
+            res.writeHead(200, {
+              'Content-Type': mime,
+              'Cache-Control': 'public, max-age=86400'
+            });
+            res.end(imgBuf);
+            return;
+          } catch {}
+        }
+      }
+      if (sound?.imageSourceUrl && /^https?:\/\//i.test(sound.imageSourceUrl)) {
+        res.writeHead(302, { Location: sound.imageSourceUrl });
+        res.end();
+        return;
+      }
+      res.writeHead(404, { 'Content-Type': 'text/plain' });
+      res.end('Image not found');
       return;
     }
 

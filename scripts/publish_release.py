@@ -38,8 +38,8 @@ if not TOKEN:
     print("ERROR: GitHub token not found. Please set GITHUB_TOKEN or authenticate git.")
     sys.exit(1)
 
-RELEASE_NAME = f"FreePad {TAG} — Sauvegarde Permanente des Sons & Correctif Redémarrage"
-BODY = f"""# 🛠️ FreePad {TAG} — Sauvegarde Permanente des Sons & Correctif Redémarrage
+RELEASE_NAME = f"FreePad {TAG} — Logos des Soundboards Voicemod"
+BODY = f"""# 🎨 FreePad {TAG} — Logos des Soundboards Voicemod
 
 **Fait par zioti** — Le soundboard moderne, libre et open-source pour Windows avec injection micro native (100% sans câble virtuel).
 
@@ -47,14 +47,12 @@ BODY = f"""# 🛠️ FreePad {TAG} — Sauvegarde Permanente des Sons & Correcti
 
 ### 🚀 Quoi de neuf dans la v{VERSION} ?
 
-#### 💾 1. Correctif Majeur : Plus aucun son perdu après redémarrage !
-* 📁 **Copie permanente des fichiers locaux :** Tous les sons ajoutés depuis votre PC (bouton *Ajouter* ou glisser-déposer) sont désormais copiés automatiquement dans le dossier interne de FreePad (`%APPDATA%/FreePad/sounds/library/`). Même si vous déplacez ou supprimez le fichier d'origine dans *Téléchargements*, FreePad le retrouve toujours !
-* ♾️ **Bibliothèque illimitée (`library.json`) :** Vos profils, pages et sons sont désormais sauvegardés sur disque sans la limite de 5 Mo du navigateur, éliminant les pertes silencieuses après ajout de clips Discord, imports URL ou sons découpés.
-* 🔧 **Réparation en 1 clic :** Si un ancien son ajouté avant cette mise à jour avait un lien temporaire expiré, cliquez dessus pour le relier une dernière fois et le sauvegarder définitivement.
-
-#### 📑 2. Rappel des Nouveautés v1.5.0 — Profils / Pages & Drag & Drop Avancé
-* 🎛️ **Profils / Pages multiples :** Créez des pages par jeu ou contexte (*Principal*, *GTA RP*, *Valorant*...) avec icônes, couleurs et raccourcis (`Alt + ←` / `Alt + →`).
-* 🖱️ **Drag & Drop avancé :** Réordonnez pads, lignes, catégories et onglets de pages, déposez un son sur une catégorie pour le classer ou sur une page pour le déplacer (`Ctrl` = copier).
+#### 🖼️ 1. Logos des sons Voicemod directement dans FreePad
+* 🎛️ **Grille Soundboard :** Les pads Voicemod affichent désormais leur vrai logo/visuel en vignette arrondie (façon app Voicemod), avec overlay Lecture/Pause au survol et halo lumineux pendant la lecture.
+* 📋 **Vue Liste, Lecteur & Stream Deck Mobile :** Les logos apparaissent aussi dans le tableau des sons, la barre de lecture en bas de l'écran et l'interface smartphone (`/api/image/`).
+* 💾 **Cache local hors-ligne :** À l'ajout d'un son depuis l'onglet *Sons Voicemod*, son logo est automatiquement sauvegardé dans `%APPDATA%/FreePad/sounds/images/` avec repli CDN si besoin.
+* 🔄 **Récupération automatique des anciens sons :** Les sons Voicemod déjà présents dans votre bibliothèque récupèrent automatiquement leur logo officiel en arrière-plan (matching par titre et durée exacte).
+* 🛠️ **Correctif onglet Voicemod :** Repli propre sur l'icône musicale si une image distante ne charge pas (fini les carrés noirs vides).
 
 ---
 
