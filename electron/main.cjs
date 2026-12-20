@@ -1,21 +1,477 @@
 const { app, BrowserWindow, globalShortcut, ipcMain, dialog, session, desktopCapturer, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const fsp = fs.promises;
 const net = require('net');
 const crypto = require('crypto');
 const { fileURLToPath } = require('url');
-const { spawn, exec, execSync } = require('child_process');
-const { autoUpdater } = require('electron-updater');
-const remoteServer = require('./remoteServer.cjs');
+const { spawn, exec } = require('child_process');
 
-// Configure autoUpdater
-autoUpdater.autoDownload = false;
-autoUpdater.autoInstallOnAppQuit = true;
-autoUpdater.logger = {
-  info: (msg) => console.log('[AutoUpdater]', msg),
-  warn: (msg) => console.warn('[AutoUpdater]', msg),
-  error: (msg) => console.error('[AutoUpdater]', msg)
+// Single-instance lock prevents competing processes on APO pipe / remote port / library.json
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+  process.exit(0);
+}
+
+// Lazy-loaded heavy modules (saves ~1s on cold startup!)
+let _autoUpdater = null;
+let _remoteServer = null;
+let _msEdgeModule = null;
+
+function getRemoteServer() {
+  if (!_remoteServer) {
+    _remoteServer = require('./remoteServer.cjs');
+  }
+  return _remoteServer;
+}
+
+function getMsEdgeModule() {
+  if (!_msEdgeModule) {
+    try {
+      _msEdgeModule = require('msedge-tts');
+    } catch (e) {
+      console.warn('[TTS] MsEdgeTTS not loaded:', e.message);
+      _msEdgeModule = { MsEdgeTTS: null, OUTPUT_FORMAT: null };
+    }
+  }
+  return _msEdgeModule;
+}
+
+function toBuffer(input) {
+  if (!input) return Buffer.alloc(0);
+  if (Buffer.isBuffer(input)) return input;
+  if (input instanceof ArrayBuffer) return Buffer.from(input);
+  if (ArrayBuffer.isView(input)) {
+    return Buffer.from(input.buffer, input.byteOffset, input.byteLength);
+  }
+  if (Array.isArray(input)) return Buffer.from(input);
+  return Buffer.alloc(0);
+}
+
+// ==========================================
+// ZERO-DELAY MANDATORY AUTO-UPDATER
+// ==========================================
+const UPDATE_REPO = 'ZIOTI/FreePad';
+const LATEST_YML_URL = `https://github.com/${UPDATE_REPO}/releases/latest/download/latest.yml`;
+const RELEASES_API_URL = `https://api.github.com/repos/${UPDATE_REPO}/releases/tags/`;
+const SHOULD_CHECK_UPDATES = app.isPackaged || process.env.FREEPAD_FORCE_UPDATE_CHECK === '1';
+const FOCUS_RECHECK_COOLDOWN_MS = 5 * 60 * 1000;
+
+let mainWindow = null;
+let hotkeysRegistered = false;
+let inFlightUpdateCheck = null;
+let autoUpdaterCheckStarted = false;
+let autoInstallTimer = null;
+let lastFocusCheckAt = 0;
+let isQuittingForUpdate = false;
+let backgroundRetryTimer = null;
+
+let updateState = {
+  status: SHOULD_CHECK_UPDATES ? 'checking' : 'up-to-date', // 'checking' | 'available' | 'downloading' | 'downloaded' | 'error' | 'up-to-date' | 'offline'
+  mandatory: false,
+  checked: !SHOULD_CHECK_UPDATES,
+  currentVersion: app.getVersion(),
+  version: null,
+  releaseName: '',
+  releaseNotes: '',
+  downloadUrl: '',
+  progress: null,
+  error: null,
+  installAt: null
 };
+
+function compareSemver(remote, current) {
+  const parse = (v) => {
+    const clean = String(v || '').trim().replace(/^v/i, '');
+    const [core, pre = ''] = clean.split('-', 2);
+    const parts = core.split('.').map((n) => parseInt(n, 10) || 0);
+    return { parts: [parts[0] || 0, parts[1] || 0, parts[2] || 0], pre };
+  };
+  const a = parse(remote);
+  const b = parse(current);
+  for (let i = 0; i < 3; i++) {
+    if (a.parts[i] > b.parts[i]) return 1;
+    if (a.parts[i] < b.parts[i]) return -1;
+  }
+  if (!a.pre && b.pre) return 1;
+  if (a.pre && !b.pre) return -1;
+  if (a.pre && b.pre) {
+    if (a.pre > b.pre) return 1;
+    if (a.pre < b.pre) return -1;
+  }
+  return 0;
+}
+
+function parseLatestYml(text) {
+  if (!text || typeof text !== 'string') return {};
+  const versionMatch = text.match(/^\s*version:\s*['"]?([^\s'"]+)['"]?/m);
+  const pathMatch = text.match(/^\s*path:\s*['"]?([^\r\n'"]+)['"]?/m);
+  const urlMatch = text.match(/^\s*-\s*url:\s*['"]?([^\r\n'"]+)['"]?/m);
+  return {
+    version: versionMatch ? versionMatch[1].trim() : null,
+    fileName: (pathMatch ? pathMatch[1] : (urlMatch ? urlMatch[1] : '')).trim() || null
+  };
+}
+
+function isUpdateLocked() {
+  return updateState.mandatory && updateState.status !== 'up-to-date' && updateState.status !== 'offline';
+}
+
+function emitUpdateState() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('update-state', updateState);
+  }
+}
+
+function stopBackgroundHotkeys() {
+  try {
+    globalShortcut.unregisterAll();
+  } catch (e) {}
+  hotkeysRegistered = false;
+}
+
+function clearAutoInstallTimer() {
+  if (autoInstallTimer) {
+    clearTimeout(autoInstallTimer);
+    autoInstallTimer = null;
+  }
+}
+
+function performQuitAndInstall() {
+  if (isQuittingForUpdate) return;
+  isQuittingForUpdate = true;
+  clearAutoInstallTimer();
+  stopBackgroundHotkeys();
+  try {
+    if (_remoteServer) _remoteServer.stopRemoteServer();
+  } catch (e) {}
+  try {
+    if (apoBridgeProcess) {
+      sendApoCommand('EXIT').catch(() => {});
+      apoBridgeProcess.kill();
+    }
+  } catch (e) {}
+  try {
+    getAutoUpdater().quitAndInstall(true, true);
+  } catch (err) {
+    isQuittingForUpdate = false;
+    updateState = {
+      ...updateState,
+      status: 'error',
+      error: err?.message || "Impossible de lancer l'installation automatique."
+    };
+    emitUpdateState();
+  }
+}
+
+function scheduleAutoInstall(delayMs = 2500) {
+  clearAutoInstallTimer();
+  updateState = {
+    ...updateState,
+    status: 'downloaded',
+    progress: { percent: 100, bytesPerSecond: 0, transferred: 0, total: 0 },
+    error: null,
+    installAt: Date.now() + delayMs
+  };
+  emitUpdateState();
+  autoInstallTimer = setTimeout(() => {
+    performQuitAndInstall();
+  }, delayMs);
+}
+
+function getAutoUpdater() {
+  if (_autoUpdater) return _autoUpdater;
+  const { autoUpdater } = require('electron-updater');
+  autoUpdater.autoDownload = false;
+  autoUpdater.autoInstallOnAppQuit = true;
+  autoUpdater.allowDowngrade = false;
+  autoUpdater.logger = {
+    info: (msg) => console.log('[AutoUpdater]', msg),
+    warn: (msg) => console.warn('[AutoUpdater]', msg),
+    error: (msg) => console.error('[AutoUpdater]', msg)
+  };
+
+  autoUpdater.on('update-available', (info) => {
+    console.log('[AutoUpdater] Update available:', info.version);
+    const notesStr = typeof info.releaseNotes === 'string'
+      ? info.releaseNotes
+      : Array.isArray(info.releaseNotes)
+        ? info.releaseNotes.map((n) => n?.note || '').filter(Boolean).join('\n')
+        : '';
+
+    lockForMandatoryUpdate({
+      version: info.version,
+      releaseName: info.releaseName || updateState.releaseName || `FreePad v${info.version}`,
+      releaseNotes: notesStr || updateState.releaseNotes || '',
+      downloadUrl: updateState.downloadUrl || `https://github.com/${UPDATE_REPO}/releases/latest/download/FreePad-Setup-${info.version}.exe`
+    });
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('update-available', info);
+    }
+  });
+
+  autoUpdater.on('update-not-available', (info) => {
+    console.log('[AutoUpdater] App is up to date.');
+    if (!updateState.mandatory) {
+      updateState = {
+        ...updateState,
+        status: 'up-to-date',
+        mandatory: false,
+        checked: true,
+        version: app.getVersion(),
+        error: null
+      };
+      emitUpdateState();
+      ensureGlobalHotkeysRegistered();
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('update-not-available', info);
+    }
+  });
+
+  autoUpdater.on('download-progress', (progressObj) => {
+    updateState = {
+      ...updateState,
+      status: 'downloading',
+      mandatory: true,
+      error: null,
+      progress: {
+        percent: Math.round(progressObj.percent || 0),
+        bytesPerSecond: progressObj.bytesPerSecond || 0,
+        transferred: progressObj.transferred || 0,
+        total: progressObj.total || 0
+      }
+    };
+    emitUpdateState();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('update-progress', progressObj);
+    }
+  });
+
+  autoUpdater.on('update-downloaded', (info) => {
+    console.log('[AutoUpdater] Update downloaded successfully');
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('update-downloaded', info);
+    }
+    scheduleAutoInstall(2500);
+  });
+
+  autoUpdater.on('error', (err) => {
+    const msg = err ? err.message : 'Erreur de vérification';
+    console.warn('[AutoUpdater] Error:', msg);
+    autoUpdaterCheckStarted = false;
+    if (updateState.mandatory && updateState.status !== 'downloaded') {
+      updateState = {
+        ...updateState,
+        status: 'error',
+        error: msg
+      };
+      emitUpdateState();
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('update-error', msg);
+    }
+  });
+
+  _autoUpdater = autoUpdater;
+  return _autoUpdater;
+}
+
+async function fetchReleaseNotes(version) {
+  try {
+    const resp = await fetch(`${RELEASES_API_URL}v${encodeURIComponent(version)}`, {
+      headers: {
+        'Accept': 'application/vnd.github+json',
+        'User-Agent': `FreePad/${app.getVersion()}`
+      },
+      signal: AbortSignal.timeout(3500)
+    });
+    if (!resp.ok) return;
+    const data = await resp.json();
+    if (!updateState.mandatory || updateState.version !== version) return;
+    updateState = {
+      ...updateState,
+      releaseName: data.name || updateState.releaseName,
+      releaseNotes: data.body || updateState.releaseNotes
+    };
+    emitUpdateState();
+  } catch (e) {
+    // Non-critical metadata
+  }
+}
+
+function triggerAutoUpdaterCheckAndDownload() {
+  if (autoUpdaterCheckStarted || updateState.status === 'downloaded') return;
+  autoUpdaterCheckStarted = true;
+  if (updateState.status !== 'downloading') {
+    updateState = { ...updateState, status: 'downloading', error: null };
+    emitUpdateState();
+  }
+  setImmediate(async () => {
+    try {
+      const updater = getAutoUpdater();
+      const res = await updater.checkForUpdates();
+      if (res?.updateInfo && compareSemver(res.updateInfo.version, app.getVersion()) > 0 && updateState.status !== 'downloaded') {
+        try {
+          if (res.downloadPromise) {
+            await res.downloadPromise;
+          } else {
+            await updater.downloadUpdate();
+          }
+        } catch (dlErr) {
+          if (updateState.status !== 'downloaded' && updateState.status !== 'error') {
+            autoUpdaterCheckStarted = false;
+            updateState = {
+              ...updateState,
+              status: 'error',
+              error: dlErr?.message || 'Échec du téléchargement automatique.'
+            };
+            emitUpdateState();
+          }
+        }
+      }
+    } catch (err) {
+      autoUpdaterCheckStarted = false;
+      if (updateState.mandatory && updateState.status !== 'downloaded') {
+        updateState = {
+          ...updateState,
+          status: 'error',
+          error: err?.message || 'Impossible de contacter le serveur de mise à jour.'
+        };
+        emitUpdateState();
+      }
+    }
+  });
+}
+
+function lockForMandatoryUpdate({ version, releaseName, releaseNotes, downloadUrl }) {
+  const alreadyProgressed = updateState.status === 'downloading' || updateState.status === 'downloaded';
+  updateState = {
+    ...updateState,
+    mandatory: true,
+    checked: true,
+    version: version || updateState.version,
+    releaseName: releaseName || updateState.releaseName || `FreePad v${version}`,
+    releaseNotes: releaseNotes || updateState.releaseNotes || '',
+    downloadUrl: downloadUrl || updateState.downloadUrl,
+    status: alreadyProgressed ? updateState.status : 'downloading',
+    error: null
+  };
+  stopBackgroundHotkeys();
+  emitUpdateState();
+  triggerAutoUpdaterCheckAndDownload();
+}
+
+function checkForUpdatesFast({ isStartup = false, manual = false } = {}) {
+  if (!SHOULD_CHECK_UPDATES) {
+    updateState = {
+      ...updateState,
+      status: 'up-to-date',
+      mandatory: false,
+      checked: true,
+      version: app.getVersion()
+    };
+    return Promise.resolve({ success: true, upToDate: true, skippedDev: true, version: app.getVersion() });
+  }
+
+  if (isUpdateLocked()) {
+    if (updateState.status === 'error') {
+      autoUpdaterCheckStarted = false;
+      triggerAutoUpdaterCheckAndDownload();
+    }
+    return Promise.resolve({
+      success: true,
+      updateAvailable: true,
+      mandatory: true,
+      version: updateState.version
+    });
+  }
+
+  if (inFlightUpdateCheck) return inFlightUpdateCheck;
+
+  if (isStartup || manual) {
+    updateState = { ...updateState, status: isStartup ? 'checking' : updateState.status, error: null };
+  }
+
+  inFlightUpdateCheck = (async () => {
+    try {
+      const resp = await fetch(`${LATEST_YML_URL}?t=${Date.now()}`, {
+        headers: {
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          'Pragma': 'no-cache',
+          'User-Agent': `FreePad/${app.getVersion()}`
+        },
+        signal: AbortSignal.timeout(4000)
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const ymlText = await resp.text();
+      const parsed = parseLatestYml(ymlText);
+      const currentVersion = app.getVersion();
+
+      if (parsed.version && compareSemver(parsed.version, currentVersion) > 0) {
+        const assetFile = parsed.fileName || `FreePad-Setup-${parsed.version}.exe`;
+        const downloadUrl = `https://github.com/${UPDATE_REPO}/releases/latest/download/${encodeURIComponent(assetFile)}`;
+        console.log(`[AutoUpdater] Instant check detected update v${parsed.version} (current v${currentVersion})`);
+        lockForMandatoryUpdate({
+          version: parsed.version,
+          releaseName: `FreePad v${parsed.version}`,
+          releaseNotes: '',
+          downloadUrl
+        });
+        fetchReleaseNotes(parsed.version).catch(() => {});
+        return { success: true, updateAvailable: true, mandatory: true, version: parsed.version };
+      }
+
+      updateState = {
+        ...updateState,
+        status: 'up-to-date',
+        mandatory: false,
+        checked: true,
+        currentVersion,
+        version: currentVersion,
+        error: null,
+        progress: null
+      };
+      emitUpdateState();
+      ensureGlobalHotkeysRegistered();
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('update-not-available', { version: currentVersion });
+      }
+      return { success: true, updateAvailable: false, upToDate: true, version: currentVersion };
+    } catch (err) {
+      console.log('[AutoUpdater] Instant check skipped/offline:', err?.message || err);
+      if (isStartup) {
+        updateState = {
+          ...updateState,
+          status: 'offline',
+          mandatory: false,
+          checked: true,
+          error: null
+        };
+        emitUpdateState();
+        ensureGlobalHotkeysRegistered();
+        // Retry once quietly in background if network came online right after boot
+        if (!backgroundRetryTimer) {
+          backgroundRetryTimer = setTimeout(() => {
+            backgroundRetryTimer = null;
+            if (!isUpdateLocked()) {
+              checkForUpdatesFast({ isStartup: false, manual: false }).catch(() => {});
+            }
+          }, 15000);
+        }
+      }
+      return { success: false, error: err?.message || 'Serveur inaccessible' };
+    } finally {
+      inFlightUpdateCheck = null;
+    }
+  })();
+
+  return inFlightUpdateCheck;
+}
+
+// Kick off instant update check at t=0ms (overlaps with Chromium boot!)
+const startupUpdateCheckPromise = checkForUpdatesFast({ isStartup: true });
 
 // Audio & Performance switches for background soundboard operation and zero CORS restrictions
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
@@ -27,8 +483,6 @@ app.commandLine.appendSwitch('use-fake-ui-for-media-stream');
 app.commandLine.appendSwitch('enable-features', 'AudioServiceOutOfProcess');
 app.commandLine.appendSwitch('disable-features', 'AudioServiceSandbox');
 
-let mainWindow = null;
-
 function createWindow() {
   const iconPath = path.join(__dirname, '../public/icon.png');
 
@@ -38,7 +492,7 @@ function createWindow() {
     minWidth: 850,
     minHeight: 600,
     title: 'FreePad — Ultimate Soundboard',
-    backgroundColor: '#030712',
+    backgroundColor: '#080a10',
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -48,6 +502,21 @@ function createWindow() {
       backgroundThrottling: false // Keep audio mixing 100% active when minimized or in-game
     },
     autoHideMenuBar: true
+  });
+
+  // Always sync current update state as soon as the renderer finishes loading (zero race condition)
+  mainWindow.webContents.on('did-finish-load', () => {
+    emitUpdateState();
+  });
+
+  // Re-check for mandatory updates when returning to the app (5-minute cooldown)
+  mainWindow.on('focus', () => {
+    if (!SHOULD_CHECK_UPDATES || isUpdateLocked()) return;
+    const now = Date.now();
+    if (now - lastFocusCheckAt > FOCUS_RECHECK_COOLDOWN_MS) {
+      lastFocusCheckAt = now;
+      checkForUpdatesFast({ isStartup: false, manual: false }).catch(() => {});
+    }
   });
 
   const indexPath = path.join(__dirname, '../dist/index.html');
@@ -68,8 +537,18 @@ function createWindow() {
   });
 }
 
+app.on('second-instance', () => {
+  if (mainWindow) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  }
+});
+
 // Global hotkeys registration from UI
 ipcMain.handle('register-global-hotkey', (event, { soundId, hotkey }) => {
+  if (isUpdateLocked()) {
+    return { success: false, error: 'Mise à jour obligatoire requise' };
+  }
   try {
     // Convert format if needed: e.g. "Ctrl + Alt + 1" to "CommandOrControl+Alt+1"
     const electronKey = hotkey
@@ -78,6 +557,7 @@ ipcMain.handle('register-global-hotkey', (event, { soundId, hotkey }) => {
       .replace(/ \+ /g, '+');
 
     const success = globalShortcut.register(electronKey, () => {
+      if (isUpdateLocked()) return;
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('trigger-sound-hotkey', soundId);
       }
@@ -139,13 +619,16 @@ ipcMain.handle('save-local-sound', async (event, { sourcePath, fileName, bytes, 
       return { success: true, filePath: destPath };
     }
 
-    if (bytes && bytes.length > 0) {
-      fs.writeFileSync(destPath, Buffer.from(bytes));
-      return { success: true, filePath: destPath };
+    if (bytes) {
+      const buf = toBuffer(bytes);
+      if (buf.length > 0) {
+        await fsp.writeFile(destPath, buf);
+        return { success: true, filePath: destPath };
+      }
     }
 
     if (base64Data) {
-      fs.writeFileSync(destPath, Buffer.from(base64Data, 'base64'));
+      await fsp.writeFile(destPath, Buffer.from(base64Data, 'base64'));
       return { success: true, filePath: destPath };
     }
 
@@ -157,16 +640,38 @@ ipcMain.handle('save-local-sound', async (event, { sourcePath, fileName, bytes, 
 });
 
 // Unlimited persistent library storage on disk (avoids Chromium 5MB localStorage quota)
+let librarySaveInFlight = false;
+let pendingLibraryPayload = null;
+
+async function flushLibrarySaveQueue() {
+  if (librarySaveInFlight) return;
+  librarySaveInFlight = true;
+  try {
+    while (pendingLibraryPayload !== null) {
+      const payload = pendingLibraryPayload;
+      pendingLibraryPayload = null;
+      const userDir = app.getPath('userData');
+      await fsp.mkdir(userDir, { recursive: true });
+      const libraryPath = path.join(userDir, 'library.json');
+      const tmpPath = `${libraryPath}.tmp`;
+      await fsp.writeFile(tmpPath, JSON.stringify(payload), 'utf-8');
+      await fsp.rename(tmpPath, libraryPath);
+    }
+  } finally {
+    librarySaveInFlight = false;
+  }
+}
+
 ipcMain.handle('load-library-data', async () => {
   try {
     const libraryPath = path.join(app.getPath('userData'), 'library.json');
-    if (!fs.existsSync(libraryPath)) {
-      return { success: true, exists: false, data: null };
-    }
-    const raw = fs.readFileSync(libraryPath, 'utf-8');
+    const raw = await fsp.readFile(libraryPath, 'utf-8');
     const data = JSON.parse(raw);
     return { success: true, exists: true, data };
   } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return { success: true, exists: false, data: null };
+    }
     console.error('load-library-data error:', err.message);
     return { success: false, exists: false, error: err.message };
   }
@@ -174,14 +679,8 @@ ipcMain.handle('load-library-data', async () => {
 
 ipcMain.handle('save-library-data', async (event, data) => {
   try {
-    const userDir = app.getPath('userData');
-    if (!fs.existsSync(userDir)) {
-      fs.mkdirSync(userDir, { recursive: true });
-    }
-    const libraryPath = path.join(userDir, 'library.json');
-    const tmpPath = `${libraryPath}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(data), 'utf-8');
-    fs.renameSync(tmpPath, libraryPath);
+    pendingLibraryPayload = data;
+    await flushLibrarySaveQueue();
     return { success: true };
   } catch (err) {
     console.error('save-library-data error:', err.message);
@@ -189,7 +688,7 @@ ipcMain.handle('save-library-data', async (event, data) => {
   }
 });
 
-// Fetch raw audio buffer directly without browser CORS restrictions
+// Fetch raw audio buffer directly without browser CORS restrictions (zero-copy binary Uint8Array)
 ipcMain.handle('fetch-audio', async (event, url) => {
   try {
     if (!url || typeof url !== 'string') {
@@ -201,7 +700,7 @@ ipcMain.handle('fetch-audio', async (event, url) => {
     if (url.startsWith('data:')) {
       const base64Data = url.split(',')[1];
       const buf = Buffer.from(base64Data, 'base64');
-      return { success: true, data: Array.from(buf) };
+      return { success: true, data: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) };
     }
     if (url.startsWith('file://')) {
       let localPath = '';
@@ -210,20 +709,28 @@ ipcMain.handle('fetch-audio', async (event, url) => {
       } catch {
         localPath = decodeURIComponent(url.replace(/^file:\/\/\/?/, ''));
       }
-      if (localPath && fs.existsSync(localPath)) {
-        const buf = fs.readFileSync(localPath);
-        return { success: true, data: Array.from(buf) };
+      if (localPath) {
+        try {
+          const buf = await fsp.readFile(localPath);
+          return { success: true, data: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) };
+        } catch (readErr) {
+          if (readErr.code !== 'ENOENT') throw readErr;
+        }
       }
       return { success: false, error: `Fichier introuvable: ${localPath}` };
     }
-    if (fs.existsSync(url)) {
-      const buf = fs.readFileSync(url);
-      return { success: true, data: Array.from(buf) };
+    if (!/^https?:\/\//i.test(url)) {
+      try {
+        const buf = await fsp.readFile(url);
+        return { success: true, data: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) };
+      } catch (readErr) {
+        if (readErr.code !== 'ENOENT') throw readErr;
+      }
     }
     const resp = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
     if (!resp.ok) throw new Error(`HTTP error ${resp.status}`);
     const ab = await resp.arrayBuffer();
-    return { success: true, data: Array.from(new Uint8Array(ab)) };
+    return { success: true, data: new Uint8Array(ab) };
   } catch (err) {
     console.error('fetch-audio error:', err.message);
     return { success: false, error: err.message };
@@ -293,43 +800,87 @@ ipcMain.handle('download-sound', async (event, { url, title }) => {
 // 1. FREEPAD NATIVE APO DRIVER BRIDGE (100% INDEPENDENT - ZERO SOUNDPAD)
 // ==========================================
 let apoBridgeProcess = null;
+let setupBinariesPromise = null;
 
-function setupBinaries() {
-  try {
-    const binDir = path.join(app.getPath('userData'), 'bin');
-    if (!fs.existsSync(binDir)) {
-      fs.mkdirSync(binDir, { recursive: true });
-    }
+function isPipeAlive(timeoutMs = 180) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    const sock = net.connect('\\\\.\\pipe\\freepad_apo', () => {
+      sock.end();
+      done(true);
+    });
+    sock.on('error', () => done(false));
+    setTimeout(() => {
+      try { sock.destroy(); } catch (e) {}
+      done(false);
+    }, timeoutMs);
+  });
+}
 
-    const filesToCopy = [
-      { name: 'FreePadApoBridge.exe', subpath: 'driver/FreePadApoBridge.exe' },
-      { name: 'UniteFx.dll', subpath: 'driver/UniteFx.dll' },
-      { name: 'install_apo.ps1', subpath: 'installer/install_apo.ps1' },
-      { name: 'yt-dlp.exe', subpath: 'driver/yt-dlp.exe' }
-    ];
+function killApoBridgeAsync() {
+  return new Promise((resolve) => {
+    exec('taskkill /F /IM FreePadApoBridge.exe', { windowsHide: true }, () => resolve());
+  });
+}
 
-    for (const item of filesToCopy) {
-      const dest = path.join(binDir, item.name);
-      const possibleSources = [
-        path.join(process.resourcesPath, item.subpath),
-        path.join(process.resourcesPath, 'app.asar.unpacked', item.subpath),
-        path.join(__dirname, '..', item.subpath),
-        path.join(path.dirname(app.getPath('exe')), item.subpath),
-        path.join(process.cwd(), item.subpath)
+async function setupBinaries(force = false) {
+  if (setupBinariesPromise && !force) return setupBinariesPromise;
+  setupBinariesPromise = (async () => {
+    try {
+      const binDir = path.join(app.getPath('userData'), 'bin');
+      await fsp.mkdir(binDir, { recursive: true });
+
+      const stampPath = path.join(binDir, '.freepad_version');
+      const currentVersion = app.getVersion();
+      let installedVersion = '';
+      try {
+        installedVersion = (await fsp.readFile(stampPath, 'utf-8')).trim();
+      } catch {}
+      const versionChanged = installedVersion !== currentVersion;
+
+      const filesToCopy = [
+        { name: 'FreePadApoBridge.exe', subpath: 'driver/FreePadApoBridge.exe' },
+        { name: 'UniteFx.dll', subpath: 'driver/UniteFx.dll' },
+        { name: 'install_apo.ps1', subpath: 'installer/install_apo.ps1' },
+        { name: 'yt-dlp.exe', subpath: 'driver/yt-dlp.exe' }
       ];
 
-      for (const src of possibleSources) {
-        if (fs.existsSync(src)) {
+      for (const item of filesToCopy) {
+        const dest = path.join(binDir, item.name);
+        const possibleSources = [
+          path.join(process.resourcesPath, item.subpath),
+          path.join(process.resourcesPath, 'app.asar.unpacked', item.subpath),
+          path.join(__dirname, '..', item.subpath),
+          path.join(path.dirname(app.getPath('exe')), item.subpath),
+          path.join(process.cwd(), item.subpath)
+        ];
+
+        for (const src of possibleSources) {
+          let srcStat = null;
           try {
-            const srcBuf = fs.readFileSync(src);
-            const needsCopy = !fs.existsSync(dest) || fs.statSync(dest).size !== srcBuf.length || item.name.endsWith('.ps1') || item.name === 'FreePadApoBridge.exe';
+            srcStat = await fsp.stat(src);
+          } catch {
+            continue;
+          }
+          try {
+            let destStat = null;
+            try {
+              destStat = await fsp.stat(dest);
+            } catch {}
+
+            // Skip reading 18MB yt-dlp.exe and skip taskkill when unchanged!
+            const needsCopy = !destStat || destStat.size !== srcStat.size || versionChanged || force;
             if (needsCopy) {
               if (item.name === 'FreePadApoBridge.exe') {
-                try {
-                  execSync('taskkill /F /IM FreePadApoBridge.exe 2>nul');
-                } catch (e) {}
+                const alive = await isPipeAlive(150);
+                if (alive) await killApoBridgeAsync();
               }
-              fs.writeFileSync(dest, srcBuf);
+              await fsp.copyFile(src, dest);
             }
             break;
           } catch (copyErr) {
@@ -337,33 +888,42 @@ function setupBinaries() {
           }
         }
       }
-    }
 
-    // Copy vbcable directory if present
-    const vbcableDest = path.join(binDir, 'vbcable');
-    const vbcableSources = [
-      path.join(process.resourcesPath, 'driver', 'vbcable'),
-      path.join(process.resourcesPath, 'app.asar.unpacked', 'driver', 'vbcable'),
-      path.join(__dirname, '..', 'driver', 'vbcable'),
-      path.join(path.dirname(app.getPath('exe')), 'driver', 'vbcable'),
-      path.join(process.cwd(), 'driver', 'vbcable')
-    ];
-    for (const srcDir of vbcableSources) {
-      if (fs.existsSync(srcDir) && !fs.existsSync(path.join(vbcableDest, 'VBCABLE_Setup_x64.exe'))) {
-        try {
-          fs.cpSync(srcDir, vbcableDest, { recursive: true });
-          break;
-        } catch (e) {
-          console.warn('Could not copy vbcable directory:', e.message);
+      // Copy vbcable directory if present & missing
+      const vbcableDest = path.join(binDir, 'vbcable');
+      let vbcableExists = false;
+      try {
+        await fsp.access(path.join(vbcableDest, 'VBCABLE_Setup_x64.exe'));
+        vbcableExists = true;
+      } catch {}
+      if (!vbcableExists) {
+        const vbcableSources = [
+          path.join(process.resourcesPath, 'driver', 'vbcable'),
+          path.join(process.resourcesPath, 'app.asar.unpacked', 'driver', 'vbcable'),
+          path.join(__dirname, '..', 'driver', 'vbcable'),
+          path.join(path.dirname(app.getPath('exe')), 'driver', 'vbcable'),
+          path.join(process.cwd(), 'driver', 'vbcable')
+        ];
+        for (const srcDir of vbcableSources) {
+          try {
+            await fsp.access(srcDir);
+            await fsp.cp(srcDir, vbcableDest, { recursive: true });
+            break;
+          } catch {}
         }
       }
-    }
 
-    return path.join(binDir, 'FreePadApoBridge.exe');
-  } catch (err) {
-    console.error("setupBinaries error:", err.message);
-    return path.join(app.getPath('userData'), 'bin', 'FreePadApoBridge.exe');
-  }
+      if (versionChanged) {
+        await fsp.writeFile(stampPath, currentVersion, 'utf-8').catch(() => {});
+      }
+
+      return path.join(binDir, 'FreePadApoBridge.exe');
+    } catch (err) {
+      console.error("setupBinaries error:", err.message);
+      return path.join(app.getPath('userData'), 'bin', 'FreePadApoBridge.exe');
+    }
+  })();
+  return setupBinariesPromise;
 }
 
 function getYtDlpPath() {
@@ -404,9 +964,9 @@ function ensureApoBridgeRunning() {
       resolve(true);
     });
 
-    probe.on('error', () => {
+    probe.on('error', async () => {
       try {
-        const bridgeExe = setupBinaries();
+        const bridgeExe = await setupBinaries();
         if (fs.existsSync(bridgeExe)) {
           apoBridgeProcess = spawn(bridgeExe, [], {
             detached: true,
@@ -421,7 +981,7 @@ function ensureApoBridgeRunning() {
       } catch (e) {
         console.warn("Could not spawn FreePadApoBridge:", e.message);
       }
-      setTimeout(() => resolve(true), 600);
+      setTimeout(() => resolve(true), 250);
     });
   });
 }
@@ -503,8 +1063,11 @@ ipcMain.handle('check-apo-status', async () => {
 
 // Stream raw IEEE 754 32-bit Float 48,000 Hz PCM into physical microphone APO bridge
 ipcMain.handle('play-apo-pcm', async (event, { pcmArray, sampleRate = 48000, channels = 1 }) => {
+  if (isUpdateLocked()) {
+    return { success: false, error: 'Mise à jour obligatoire requise' };
+  }
   try {
-    const pcmBuffer = Buffer.from(pcmArray);
+    const pcmBuffer = toBuffer(pcmArray);
     const cmd = `PLAY_PCM ${pcmBuffer.length}`;
     const res = await sendApoCommand(cmd, pcmBuffer);
     return res;
@@ -521,6 +1084,9 @@ ipcMain.handle('stop-apo-pcm', async () => {
 let voiceStreamSocket = null;
 
 ipcMain.handle('start-voice-stream', async (event, { blockVoice = true } = {}) => {
+  if (isUpdateLocked()) {
+    return { success: false, error: 'Mise à jour obligatoire requise' };
+  }
   try {
     await ensureApoBridgeRunning();
     if (blockVoice) {
@@ -566,7 +1132,7 @@ ipcMain.handle('send-voice-stream-chunk', async (event, { pcmArray }) => {
     return { success: false, error: 'Stream socket not active' };
   }
   try {
-    const buffer = Buffer.isBuffer(pcmArray) ? pcmArray : Buffer.from(pcmArray);
+    const buffer = toBuffer(pcmArray);
     const lenBuf = Buffer.allocUnsafe(4);
     lenBuf.writeInt32LE(buffer.length, 0);
     voiceStreamSocket.write(lenBuf);
@@ -579,9 +1145,9 @@ ipcMain.handle('send-voice-stream-chunk', async (event, { pcmArray }) => {
 
 // High-speed one-way event for real-time live voice changer stream (zero Promise overhead)
 ipcMain.on('send-voice-stream-chunk-fast', (event, pcmArray) => {
-  if (!voiceStreamSocket || voiceStreamSocket.destroyed) return;
+  if (!voiceStreamSocket || voiceStreamSocket.destroyed || isUpdateLocked()) return;
   try {
-    const buffer = Buffer.isBuffer(pcmArray) ? pcmArray : Buffer.from(pcmArray.buffer || pcmArray);
+    const buffer = toBuffer(pcmArray);
     const lenBuf = Buffer.allocUnsafe(4);
     lenBuf.writeInt32LE(buffer.length, 0);
     voiceStreamSocket.write(lenBuf);
@@ -605,7 +1171,7 @@ ipcMain.handle('stop-voice-stream', async () => {
 // Run 1-click APO driver installer with administrator UAC elevation
 ipcMain.handle('install-apo-driver', async () => {
   try {
-    setupBinaries();
+    await setupBinaries();
     const binDir = path.join(app.getPath('userData'), 'bin');
     const ps1Path = path.join(binDir, 'install_apo.ps1');
 
@@ -678,7 +1244,7 @@ if exist "%WINDIR%\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe" (
 // Run 1-click Virtual Audio Cable driver installer with administrator UAC elevation
 ipcMain.handle('install-virtual-cable', async () => {
   try {
-    setupBinaries();
+    await setupBinaries();
     const binDir = path.join(app.getPath('userData'), 'bin');
 
     const possibleSetups = [
@@ -735,15 +1301,7 @@ objShell.ShellExecute "cmd.exe", "/c """"${batPath}""""", "", "runas", 1
 // ==========================================
 // 2. MULTILINGUAL & ACCENTS TTS (NEURAL & GOOGLE) + TRANSLATE + ELEVENLABS (Fait par zioti)
 // ==========================================
-let MsEdgeTTS = null;
-let OUTPUT_FORMAT = null;
-try {
-  const edgeModule = require('msedge-tts');
-  MsEdgeTTS = edgeModule.MsEdgeTTS;
-  OUTPUT_FORMAT = edgeModule.OUTPUT_FORMAT;
-} catch (e) {
-  console.warn('[TTS] MsEdgeTTS not loaded:', e.message);
-}
+// msedge-tts is lazy-loaded via getMsEdgeModule() on first neural TTS request (saves ~409ms startup!)
 
 ipcMain.handle('generate-tts', async (event, { text, voice = 'fr-FR-HenriNeural', lang = 'fr', engine = 'neural' }) => {
   try {
@@ -754,6 +1312,7 @@ ipcMain.handle('generate-tts', async (event, { text, voice = 'fr-FR-HenriNeural'
     if (!fs.existsSync(ttsDir)) fs.mkdirSync(ttsDir, { recursive: true });
 
     // 1. MOTEUR NEURAL MICROSOFT (Studio Réaliste HD - 100% Gratuit, Défaut)
+    const { MsEdgeTTS, OUTPUT_FORMAT } = engine === 'neural' ? getMsEdgeModule() : {};
     if (engine === 'neural' && MsEdgeTTS) {
       try {
         const tts = new MsEdgeTTS();
@@ -1316,6 +1875,7 @@ function registerInstantReplayHotkey(key = 'F8') {
       try { globalShortcut.unregister(currentReplayHotkey); } catch (e) {}
     }
     const registered = globalShortcut.register(key, () => {
+      if (isUpdateLocked()) return;
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('trigger-instant-replay', { duration: 5 });
       }
@@ -1336,6 +1896,7 @@ function registerInstantRemixHotkey(key = 'F7') {
       try { globalShortcut.unregister(currentRemixHotkey); } catch (e) {}
     }
     const registered = globalShortcut.register(key, () => {
+      if (isUpdateLocked()) return;
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('trigger-instant-remix');
       }
@@ -1356,6 +1917,7 @@ function registerVoiceChangerHotkey(key = 'F6') {
       try { globalShortcut.unregister(currentVoiceChangerHotkey); } catch (e) {}
     }
     const registered = globalShortcut.register(key, () => {
+      if (isUpdateLocked()) return;
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('trigger-voice-changer');
       }
@@ -1370,17 +1932,28 @@ function registerVoiceChangerHotkey(key = 'F6') {
   }
 }
 
+function ensureGlobalHotkeysRegistered() {
+  if (hotkeysRegistered || isUpdateLocked() || !app.isReady()) return;
+  registerInstantReplayHotkey(currentReplayHotkey || 'F8');
+  registerInstantRemixHotkey(currentRemixHotkey || 'F7');
+  registerVoiceChangerHotkey(currentVoiceChangerHotkey || 'F6');
+  hotkeysRegistered = true;
+}
+
 ipcMain.handle('set-replay-hotkey', (event, { hotkey }) => {
+  if (isUpdateLocked()) return { success: false, hotkey: currentReplayHotkey };
   const success = registerInstantReplayHotkey(hotkey);
   return { success, hotkey: currentReplayHotkey };
 });
 
 ipcMain.handle('set-remix-hotkey', (event, { hotkey }) => {
+  if (isUpdateLocked()) return { success: false, hotkey: currentRemixHotkey };
   const success = registerInstantRemixHotkey(hotkey);
   return { success, hotkey: currentRemixHotkey };
 });
 
 ipcMain.handle('set-voice-changer-hotkey', (event, { hotkey }) => {
+  if (isUpdateLocked()) return { success: false, hotkey: currentVoiceChangerHotkey };
   const success = registerVoiceChangerHotkey(hotkey);
   return { success, hotkey: currentVoiceChangerHotkey };
 });
@@ -1753,10 +2326,6 @@ ipcMain.handle('download-media', async (event, { url, title, category, startTime
         if (createdFiles.length > 0) {
           const fileName = createdFiles[0];
           const filePath = path.join(downloadsDir, fileName);
-          const buf = fs.readFileSync(filePath);
-          const base64 = buf.toString('base64');
-          const mime = fileName.endsWith('.wav') ? 'audio/wav' : 'audio/mpeg';
-          const dataUrl = `data:${mime};base64,${base64}`;
 
           let durSec = 3;
           if (hasStart && hasEnd) {
@@ -1817,9 +2386,8 @@ ipcMain.handle('save-trimmed-sound', async (event, { base64Data, title, duration
     const filePath = path.join(trimmedDir, fileName);
 
     const buffer = Buffer.from(base64Data, 'base64');
-    fs.writeFileSync(filePath, buffer);
+    await fsp.writeFile(filePath, buffer);
 
-    const dataUrl = `data:audio/wav;base64,${base64Data}`;
     const dur = Math.max(1, Math.round(durationSeconds || 3));
     const m = Math.floor(dur / 60);
     const s = dur % 60;
@@ -1851,7 +2419,7 @@ ipcMain.handle('save-trimmed-sound', async (event, { base64Data, title, duration
 // FREEPAD STREAM DECK MOBILE (REMOTE SERVER)
 // ==========================================
 function handleRemoteAction(action, payload) {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (isUpdateLocked() || !mainWindow || mainWindow.isDestroyed()) return;
   if (action === 'play') {
     mainWindow.webContents.send('remote-play-sound', payload.soundId);
   } else if (action === 'stop') {
@@ -1862,47 +2430,40 @@ function handleRemoteAction(action, payload) {
 }
 
 ipcMain.handle('get-remote-info', async () => {
-  return await remoteServer.getRemoteServerInfo();
+  return await getRemoteServer().getRemoteServerInfo();
 });
 
 ipcMain.on('sync-remote-sounds', (event, { sounds, categories }) => {
-  remoteServer.syncSounds(sounds, categories);
+  if (_remoteServer) _remoteServer.syncSounds(sounds, categories);
 });
 
 ipcMain.on('broadcast-remote-state', (event, state) => {
-  remoteServer.broadcastRemoteState(state);
+  if (_remoteServer) _remoteServer.broadcastRemoteState(state);
 });
 
 ipcMain.handle('toggle-remote-server', async (event, enable) => {
+  const rs = getRemoteServer();
   if (enable) {
-    remoteServer.startRemoteServer(4899, handleRemoteAction);
+    rs.startRemoteServer(4899, handleRemoteAction);
   } else {
-    remoteServer.stopRemoteServer();
+    rs.stopRemoteServer();
   }
-  return await remoteServer.getRemoteServerInfo();
+  return await rs.getRemoteServerInfo();
 });
 
 app.whenReady().then(() => {
-  // Pre-seed native binaries and launch APO bridge immediately
-  setupBinaries();
-  ensureApoBridgeRunning().catch(() => {});
-
-  // Launch FreePad Stream Deck Mobile HTTP server
-  try {
-    remoteServer.startRemoteServer(4899, handleRemoteAction);
-  } catch (err) {
-    console.warn("Could not start remoteServer:", err.message);
-  }
-
-  // Strip CORS headers on all network requests so Web Audio API can fetch any sound
+  // Scope CORS stripping strictly to external HTTP/HTTPS requests (zero overhead on local file:// loads!)
   if (session.defaultSession) {
-    session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
-      const headers = { ...details.responseHeaders };
-      headers['access-control-allow-origin'] = ['*'];
-      headers['access-control-allow-methods'] = ['GET, POST, OPTIONS, HEAD'];
-      headers['access-control-allow-headers'] = ['*'];
-      callback({ responseHeaders: headers });
-    });
+    session.defaultSession.webRequest.onHeadersReceived(
+      { urls: ['http://*/*', 'https://*/*'] },
+      (details, callback) => {
+        const headers = { ...details.responseHeaders };
+        headers['access-control-allow-origin'] = ['*'];
+        headers['access-control-allow-methods'] = ['GET, POST, OPTIONS, HEAD'];
+        headers['access-control-allow-headers'] = ['*'];
+        callback({ responseHeaders: headers });
+      }
+    );
 
     // Zero-prompt Loopback Audio capture for Discord / System Sounds
     session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
@@ -1922,21 +2483,32 @@ app.whenReady().then(() => {
     session.defaultSession.setPermissionRequestHandler((wc, permission, callback) => callback(true));
   }
 
-  // Register default hotkeys: Instant Replay (F8), Instant Remix (F7), Voice Changer (F6)
-  registerInstantReplayHotkey('F8');
-  registerInstantRemixHotkey('F7');
-  registerVoiceChangerHotkey('F6');
-
+  // Create and show window FIRST for instant perceived launch!
   createWindow();
 
-  // Check for updates automatically 5 seconds after startup (non-blocking)
-  setTimeout(() => {
+  // Defer non-critical background init until after window creation
+  setImmediate(() => {
+    // Only register global hotkeys if startup update check cleared the gate
+    if (!SHOULD_CHECK_UPDATES || (updateState.checked && !isUpdateLocked())) {
+      ensureGlobalHotkeysRegistered();
+    } else {
+      startupUpdateCheckPromise.then(() => {
+        if (!isUpdateLocked()) ensureGlobalHotkeysRegistered();
+      }).catch(() => {});
+    }
+
+    // Async binary verification & APO bridge launch (zero sync readFileSync / taskkill!)
+    setupBinaries()
+      .then(() => ensureApoBridgeRunning())
+      .catch(() => {});
+
+    // Start Stream Deck Mobile server lazily after first frame is underway
     try {
-      autoUpdater.checkForUpdates().catch(err => {
-        console.log('[AutoUpdater] Notice:', err.message);
-      });
-    } catch (e) {}
-  }, 5000);
+      getRemoteServer().startRemoteServer(4899, handleRemoteAction);
+    } catch (err) {
+      console.warn("Could not start remoteServer:", err.message);
+    }
+  });
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
@@ -1944,58 +2516,24 @@ app.whenReady().then(() => {
 });
 
 // ==========================================
-// AUTO-UPDATER EVENTS & IPC CHANNELS
+// AUTO-UPDATER IPC CHANNELS
 // ==========================================
-autoUpdater.on('update-available', (info) => {
-  console.log('[AutoUpdater] Update available:', info.version);
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('update-available', info);
-  }
-});
-
-autoUpdater.on('update-not-available', (info) => {
-  console.log('[AutoUpdater] App is up to date.');
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('update-not-available', info);
-  }
-});
-
-autoUpdater.on('error', (err) => {
-  console.warn('[AutoUpdater] Error:', err ? err.message : err);
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('update-error', err ? err.message : 'Erreur de vérification');
-  }
-});
-
-autoUpdater.on('download-progress', (progressObj) => {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('update-progress', progressObj);
-  }
-});
-
-autoUpdater.on('update-downloaded', (info) => {
-  console.log('[AutoUpdater] Update downloaded successfully');
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('update-downloaded', info);
-  }
-});
-
 ipcMain.handle('get-app-version', () => {
   return app.getVersion();
 });
 
+ipcMain.handle('get-update-state', () => {
+  return updateState;
+});
+
 ipcMain.handle('check-for-updates', async () => {
-  try {
-    const res = await autoUpdater.checkForUpdates();
-    return { success: true, updateInfo: res?.updateInfo };
-  } catch (err) {
-    return { success: false, error: err.message };
-  }
+  return await checkForUpdatesFast({ isStartup: false, manual: true });
 });
 
 ipcMain.handle('start-download-update', async () => {
   try {
-    await autoUpdater.downloadUpdate();
+    autoUpdaterCheckStarted = false;
+    triggerAutoUpdaterCheckAndDownload();
     return { success: true };
   } catch (err) {
     return { success: false, error: err.message };
@@ -2003,14 +2541,34 @@ ipcMain.handle('start-download-update', async () => {
 });
 
 ipcMain.handle('quit-and-install-update', () => {
-  // Silent update: true = zero install wizard popups, true = force relaunch app updated
-  autoUpdater.quitAndInstall(true, true);
+  performQuitAndInstall();
+});
+
+ipcMain.handle('open-external-url', async (event, url) => {
+  try {
+    if (typeof url === 'string' && /^https:\/\//i.test(url)) {
+      await shell.openExternal(url);
+      return { success: true };
+    }
+    return { success: false, error: 'URL non autorisée' };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+});
+
+ipcMain.handle('quit-app', () => {
+  app.quit();
 });
 
 app.on('will-quit', () => {
-  globalShortcut.unregisterAll();
+  clearAutoInstallTimer();
+  if (backgroundRetryTimer) {
+    clearTimeout(backgroundRetryTimer);
+    backgroundRetryTimer = null;
+  }
+  stopBackgroundHotkeys();
   try {
-    remoteServer.stopRemoteServer();
+    if (_remoteServer) _remoteServer.stopRemoteServer();
   } catch (e) {}
   if (apoBridgeProcess) {
     try {

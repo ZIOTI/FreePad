@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback, lazy, Suspense } from 'react';
 import {
   LayoutGrid,
   List,
@@ -6,49 +6,34 @@ import {
   Plus,
   Settings,
   Sparkles,
-  Volume2,
   FolderOpen,
   Music2,
   Upload,
   Radio,
   Flame,
-  Languages,
   Crown,
   Scissors,
   CheckCircle,
   AlertCircle,
-  Headphones,
   Zap,
   Smartphone,
   SquarePlay,
-  Download,
   Mic,
-  MicOff
+  MicOff,
+  RefreshCw
 } from 'lucide-react';
 import soundEngine from './audio/SoundEngine';
 import audioClipRecorder from './audio/AudioClipRecorder';
 import VolumeControls from './components/VolumeControls';
 import SoundPadGrid from './components/SoundPadGrid';
 import SoundListTable from './components/SoundListTable';
-import HotkeyModal from './components/HotkeyModal';
-import SettingsModal from './components/SettingsModal';
-import MyInstantsTab from './components/MyInstantsTab';
-import VoicemodTab from './components/VoicemodTab';
-import AiVoiceStudioPanel from './components/AiVoiceStudioPanel';
-import RemoteControlModal from './components/RemoteControlModal';
-import MediaImportModal from './components/MediaImportModal';
-import AudioTrimmerModal from './components/AudioTrimmerModal';
 import UpdateModal from './components/UpdateModal';
-import InstantRemixModal from './components/InstantRemixModal';
 import ProfileBar from './components/ProfileBar';
-import ProfileModal from './components/ProfileModal';
 import CategoryBar from './components/CategoryBar';
-import instantRemixEngine from './audio/InstantRemixEngine';
 import { parseSpl, exportToSpl } from './utils/splParser';
 import {
   DEFAULT_CATEGORIES,
   loadInitialProfiles,
-  loadInitialActiveProfileId,
   moveItemById,
   normalizeCategories,
   formatHotkeyEvent,
@@ -58,46 +43,76 @@ import {
 } from './utils/profileStorage';
 import { hasSoundImage, isVoicemodSound } from './utils/soundImage';
 
+// Lazy-load secondary tabs & modals for ultra-fast cold startup
+const HotkeyModal = lazy(() => import('./components/HotkeyModal'));
+const SettingsModal = lazy(() => import('./components/SettingsModal'));
+const MyInstantsTab = lazy(() => import('./components/MyInstantsTab'));
+const VoicemodTab = lazy(() => import('./components/VoicemodTab'));
+const AiVoiceStudioPanel = lazy(() => import('./components/AiVoiceStudioPanel'));
+const RemoteControlModal = lazy(() => import('./components/RemoteControlModal'));
+const MediaImportModal = lazy(() => import('./components/MediaImportModal'));
+const AudioTrimmerModal = lazy(() => import('./components/AudioTrimmerModal'));
+const InstantRemixModal = lazy(() => import('./components/InstantRemixModal'));
+const ProfileModal = lazy(() => import('./components/ProfileModal'));
+
+function TabLoadingFallback() {
+  return (
+    <div className="flex items-center justify-center h-64 text-slate-400 text-xs gap-2">
+      <RefreshCw className="w-4 h-4 text-cyan-400 animate-spin" />
+      <span>Chargement...</span>
+    </div>
+  );
+}
+
 export default function App() {
   const [profiles, setProfiles] = useState(() => loadInitialProfiles());
   const [activeProfileId, setActiveProfileId] = useState(() => {
     return localStorage.getItem('freepad_active_profile_id') || 'profile-default';
   });
 
-  const activeProfile = profiles.find((p) => p.id === activeProfileId) || profiles[0];
+  const activeProfile = useMemo(
+    () => profiles.find((p) => p.id === activeProfileId) || profiles[0],
+    [profiles, activeProfileId]
+  );
   const sounds = activeProfile?.sounds || [];
   const categories = activeProfile?.categories || DEFAULT_CATEGORIES;
 
-  const updateProfileById = (targetProfileId, updater) => {
+  const updateProfileById = useCallback((targetProfileId, updater) => {
     setProfiles((prev) =>
       prev.map((p) => (p.id === targetProfileId ? updater(p) : p))
     );
-  };
+  }, []);
 
-  const setSounds = (updater, targetProfileId = activeProfileId) => {
-    updateProfileById(targetProfileId, (p) => {
-      const nextSounds = typeof updater === 'function' ? updater(p.sounds) : updater;
-      return { ...p, sounds: nextSounds };
-    });
-  };
+  const setSounds = useCallback((updater, targetProfileId) => {
+    setProfiles((prev) =>
+      prev.map((p) => {
+        const id = targetProfileId || activeProfileId;
+        if (p.id !== id) return p;
+        const nextSounds = typeof updater === 'function' ? updater(p.sounds) : updater;
+        return { ...p, sounds: nextSounds };
+      })
+    );
+  }, [activeProfileId]);
 
-  const setCategories = (updater, targetProfileId = activeProfileId) => {
-    updateProfileById(targetProfileId, (p) => {
-      const nextCats = typeof updater === 'function' ? updater(p.categories) : updater;
-      return { ...p, categories: normalizeCategories(nextCats) };
-    });
-  };
+  const setCategories = useCallback((updater, targetProfileId) => {
+    setProfiles((prev) =>
+      prev.map((p) => {
+        const id = targetProfileId || activeProfileId;
+        if (p.id !== id) return p;
+        const nextCats = typeof updater === 'function' ? updater(p.categories) : updater;
+        return { ...p, categories: normalizeCategories(nextCats) };
+      })
+    );
+  }, [activeProfileId]);
 
   const [activeCategory, setActiveCategory] = useState('Tous les sons');
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState('grid'); // 'grid' | 'table' | 'myinstants' | 'voicemod' | 'tts'
 
-  // Audio Playback state
+  // Audio Playback state (live currentTime/duration live inside VolumeControls to avoid 60 FPS App re-renders)
   const [currentPlayingId, setCurrentPlayingId] = useState(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
-  const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(0);
 
   // Audio Settings & Devices
   const [headphonesVol, setHeadphonesVol] = useState(0.8);
@@ -157,8 +172,6 @@ export default function App() {
   const [isRemoteModalOpen, setIsRemoteModalOpen] = useState(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [trimmingSound, setTrimmingSound] = useState(null);
-  const [updateModalOpen, setUpdateModalOpen] = useState(false);
-  const [updateInfo, setUpdateInfo] = useState(null);
   const [isRemixModalOpen, setIsRemixModalOpen] = useState(false);
   const [profileModalState, setProfileModalState] = useState({
     isOpen: false,
@@ -166,28 +179,78 @@ export default function App() {
     profile: null,
   });
 
-  // Auto-updater listener
+  // Zero-delay mandatory auto-updater state
+  const [updateState, setUpdateState] = useState(() => ({
+    status: window.electronAPI?.getUpdateState ? 'checking' : 'up-to-date',
+    mandatory: false,
+    checked: !window.electronAPI?.getUpdateState,
+    currentVersion: '',
+    version: null,
+    releaseName: '',
+    releaseNotes: '',
+    downloadUrl: '',
+    progress: null,
+    error: null,
+    installAt: null,
+  }));
+
+  const isUpdateLocked =
+    updateState.status === 'checking' ||
+    (Boolean(updateState.mandatory) &&
+      updateState.status !== 'up-to-date' &&
+      updateState.status !== 'offline');
+  const isUpdateLockedRef = useRef(isUpdateLocked);
+  isUpdateLockedRef.current = isUpdateLocked;
+
   useEffect(() => {
     if (!window.electronAPI) return;
-    const unreg = window.electronAPI.onUpdateAvailable?.((info) => {
-      setUpdateInfo(info);
-      setUpdateModalOpen(true);
+    let mounted = true;
+
+    const unregState = window.electronAPI.onUpdateState?.((state) => {
+      if (!mounted || !state) return;
+      setUpdateState(state);
     });
+
+    if (window.electronAPI.getUpdateState) {
+      window.electronAPI.getUpdateState()
+        .then((state) => {
+          if (mounted && state) setUpdateState(state);
+        })
+        .catch(() => {
+          if (mounted) {
+            setUpdateState((prev) => ({ ...prev, status: 'offline', mandatory: false, checked: true }));
+          }
+        });
+    }
+
     return () => {
-      if (unreg) unreg();
+      mounted = false;
+      if (unregState) unregState();
     };
   }, []);
 
-  // Instant Remix F7 Global Trigger
+  // Immediately stop playback if a mandatory update locks the app
+  useEffect(() => {
+    if (isUpdateLocked && updateState.mandatory) {
+      soundEngine.stop();
+    }
+  }, [isUpdateLocked, updateState.mandatory]);
+
+  // Instant Remix F7 Global Trigger (lazy-loads InstantRemixEngine only when triggered!)
   useEffect(() => {
     if (!window.electronAPI) return;
-    const unregRemix = window.electronAPI.onTriggerInstantRemix?.(() => {
+    const unregRemix = window.electronAPI.onTriggerInstantRemix?.(async () => {
+      if (isUpdateLockedRef.current) return;
       showToast("Remix en cours dans ton micro !", "info");
-      instantRemixEngine.triggerRemix({ style: 'drill', captureSeconds: 2.5 }).then((res) => {
+      try {
+        const { default: instantRemixEngine } = await import('./audio/InstantRemixEngine');
+        const res = await instantRemixEngine.triggerRemix({ style: 'drill', captureSeconds: 2.5 });
         if (!res?.success && res?.error) {
           showToast(`Erreur remix: ${res.error}`, "error");
         }
-      });
+      } catch (err) {
+        showToast(`Erreur remix: ${err?.message || err}`, "error");
+      }
     });
     return () => {
       if (unregRemix) unregRemix();
@@ -254,9 +317,9 @@ export default function App() {
     };
   }, []);
 
-  // Automatically recover and cache missing logos for existing Voicemod sounds
+  // Automatically recover and cache missing logos for existing Voicemod sounds (deferred & batched)
   useEffect(() => {
-    if (!isDiskLoaded || logoBackfillRunningRef.current) return;
+    if (isUpdateLocked || !isDiskLoaded || logoBackfillRunningRef.current) return;
     if (!window.electronAPI?.resolveVoicemodImage) return;
 
     const missing = [];
@@ -274,69 +337,123 @@ export default function App() {
 
     if (missing.length === 0) return;
 
-    logoBackfillRunningRef.current = true;
-    missing.forEach((item) => logoBackfillAttemptedRef.current.add(item.sound.id));
+    let cancelled = false;
+    const startTimer = setTimeout(() => {
+      if (cancelled || logoBackfillRunningRef.current) return;
+      logoBackfillRunningRef.current = true;
+      missing.forEach((item) => logoBackfillAttemptedRef.current.add(item.sound.id));
 
-    (async () => {
-      let updatedCount = 0;
-      try {
-        for (const item of missing) {
-          try {
-            const res = await window.electronAPI.resolveVoicemodImage({
-              title: item.sound.title,
-              duration: item.sound.duration,
-              sourceUrl: item.sound.sourceUrl,
-              voicemodId: item.sound.voicemodId,
-            });
-            if (res?.success && (res.imagePath || res.remoteImageUrl)) {
-              updatedCount++;
-              setProfiles((prev) =>
-                prev.map((p) => {
-                  if (p.id !== item.profileId) return p;
-                  return {
-                    ...p,
-                    sounds: (p.sounds || []).map((s) => {
-                      if (s.id !== item.sound.id || hasSoundImage(s)) return s;
-                      return {
-                        ...s,
-                        image: res.imagePath || res.remoteImageUrl,
-                        imagePath: res.imagePath || s.imagePath || '',
-                        imageSourceUrl: res.remoteImageUrl || s.imageSourceUrl || '',
-                        voicemodId: s.voicemodId || res.voicemodId || '',
-                        sourceUrl: s.sourceUrl || res.sourceUrl || '',
-                      };
-                    }),
-                  };
-                })
-              );
-            }
-          } catch (err) {
-            console.warn('Voicemod logo backfill item warning:', err);
-          }
-          await new Promise((r) => setTimeout(r, 120));
-        }
-        if (updatedCount > 0) {
-          showToast(
-            `${updatedCount} logo${updatedCount > 1 ? 's' : ''} Voicemod ajouté${updatedCount > 1 ? 's' : ''} à votre soundboard !`,
-            'success'
+      (async () => {
+        const pendingUpdates = [];
+        const flushUpdates = () => {
+          if (pendingUpdates.length === 0) return;
+          const batch = pendingUpdates.splice(0, pendingUpdates.length);
+          const bySoundKey = new Map(batch.map((u) => [`${u.profileId}::${u.soundId}`, u]));
+          setProfiles((prev) =>
+            prev.map((p) => {
+              let changed = false;
+              const nextSounds = (p.sounds || []).map((s) => {
+                const upd = bySoundKey.get(`${p.id}::${s.id}`);
+                if (!upd || hasSoundImage(s)) return s;
+                changed = true;
+                return {
+                  ...s,
+                  image: upd.imagePath || upd.remoteImageUrl,
+                  imagePath: upd.imagePath || s.imagePath || '',
+                  imageSourceUrl: upd.remoteImageUrl || s.imageSourceUrl || '',
+                  voicemodId: s.voicemodId || upd.voicemodId || '',
+                  sourceUrl: s.sourceUrl || upd.sourceUrl || '',
+                };
+              });
+              return changed ? { ...p, sounds: nextSounds } : p;
+            })
           );
-        }
-      } finally {
-        logoBackfillRunningRef.current = false;
-      }
-    })();
-  }, [isDiskLoaded, profiles]);
+        };
 
-  useEffect(() => {
-    const compacted = compactProfilesForStorage(profiles);
-    safePersistToLocalStorage(compacted, activeProfileId);
-    if (isDiskLoadedRef.current && window.electronAPI?.saveLibraryData) {
+        let updatedCount = 0;
+        try {
+          for (const item of missing) {
+            if (cancelled) break;
+            try {
+              const res = await window.electronAPI.resolveVoicemodImage({
+                title: item.sound.title,
+                duration: item.sound.duration,
+                sourceUrl: item.sound.sourceUrl,
+                voicemodId: item.sound.voicemodId,
+              });
+              if (res?.success && (res.imagePath || res.remoteImageUrl)) {
+                updatedCount++;
+                pendingUpdates.push({
+                  profileId: item.profileId,
+                  soundId: item.sound.id,
+                  imagePath: res.imagePath,
+                  remoteImageUrl: res.remoteImageUrl,
+                  voicemodId: res.voicemodId,
+                  sourceUrl: res.sourceUrl,
+                });
+                if (pendingUpdates.length >= 4) flushUpdates();
+              }
+            } catch (err) {
+              console.warn('Voicemod logo backfill item warning:', err);
+            }
+            await new Promise((r) => setTimeout(r, 120));
+          }
+          flushUpdates();
+          if (updatedCount > 0 && !cancelled) {
+            showToast(
+              `${updatedCount} logo${updatedCount > 1 ? 's' : ''} Voicemod ajouté${updatedCount > 1 ? 's' : ''} à votre soundboard !`,
+              'success'
+            );
+          }
+        } finally {
+          logoBackfillRunningRef.current = false;
+        }
+      })();
+    }, 1500);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(startTimer);
+    };
+  }, [isUpdateLocked, isDiskLoaded, profiles]);
+
+  // Debounced persistence (avoids triple sync write & double compaction on every state change)
+  const latestPersistRef = useRef({ profiles, activeProfileId });
+  latestPersistRef.current = { profiles, activeProfileId };
+  const persistTimerRef = useRef(null);
+
+  const flushPersistNow = useCallback(() => {
+    if (persistTimerRef.current) {
+      clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+    }
+    if (!isDiskLoadedRef.current) return;
+    const { profiles: p, activeProfileId: apId } = latestPersistRef.current;
+    const compacted = compactProfilesForStorage(p);
+    safePersistToLocalStorage(compacted, apId, true);
+    if (window.electronAPI?.saveLibraryData) {
       window.electronAPI.saveLibraryData({
         profiles: compacted,
-        activeProfileId,
+        activeProfileId: apId,
       }).catch((err) => console.warn('saveLibraryData error:', err));
     }
-  }, [profiles, activeProfileId]);
+  }, []);
+
+  useEffect(() => {
+    if (!isDiskLoadedRef.current) return;
+    if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
+    persistTimerRef.current = setTimeout(() => {
+      flushPersistNow();
+    }, 250);
+    return () => {
+      if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
+    };
+  }, [profiles, activeProfileId, flushPersistNow]);
+
+  useEffect(() => {
+    window.addEventListener('beforeunload', flushPersistNow);
+    return () => window.removeEventListener('beforeunload', flushPersistNow);
+  }, [flushPersistNow]);
 
   useEffect(() => {
     try {
@@ -350,8 +467,9 @@ export default function App() {
     soundEngine.setSoundpadMode(true);
   }, []);
 
-  // Monitor Direct APO Driver Status (Fait par zioti)
+  // Monitor Direct APO Driver Status (smart polling: 6s if missing, 30s if installed + on focus)
   useEffect(() => {
+    if (isUpdateLocked) return;
     let mounted = true;
     const checkApo = async () => {
       if (window.electronAPI && typeof window.electronAPI.checkApoStatus === 'function') {
@@ -366,12 +484,14 @@ export default function App() {
       }
     };
     checkApo();
-    const interval = setInterval(checkApo, 6000);
+    const interval = setInterval(checkApo, isApoInstalled ? 30000 : 6000);
+    window.addEventListener('focus', checkApo);
     return () => {
       mounted = false;
       clearInterval(interval);
+      window.removeEventListener('focus', checkApo);
     };
-  }, []);
+  }, [isUpdateLocked, isApoInstalled]);
 
   const handleQuickInstallApo = async () => {
     setIsInstallingApo(true);
@@ -434,8 +554,10 @@ export default function App() {
     soundEngine.setOutputDevice('broadcast', broadcastOutput);
   }, [broadcastOutput]);
 
+  const didScanDevicesRef = useRef(false);
+
   useEffect(() => {
-    if (!selectedMicInput) return;
+    if (!selectedMicInput || !didScanDevicesRef.current || isUpdateLocked) return;
     localStorage.setItem('freepad_selected_mic', selectedMicInput);
     const timer = setTimeout(() => {
       if (selectedMicInput === 'none') {
@@ -446,16 +568,18 @@ export default function App() {
           isMicPassthrough,
           selectedMicInput,
           micObj?.label || '',
-          true
+          false
         );
       }
     }, 120);
     return () => clearTimeout(timer);
-  }, [selectedMicInput, isMicPassthrough, audioInputDevices]);
+  }, [selectedMicInput, isMicPassthrough, audioInputDevices, isUpdateLocked]);
 
-  // Request mic permission on start to reveal real hardware labels & bind physical mic
+  // Deferred mic scan so first paint is instantaneous (and skipped while mandatory update locks app)
   useEffect(() => {
-    const scanDevices = async () => {
+    if (isUpdateLocked || didScanDevicesRef.current) return;
+    didScanDevicesRef.current = true;
+    const timer = setTimeout(async () => {
       try {
         if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
           const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -476,20 +600,20 @@ export default function App() {
 
           const isVirtualDevice = (lbl) => {
             const s = (lbl || '').toLowerCase();
-            return s.includes('cable') || s.includes('vb-audio') || s.includes('voicemeeter') || 
+            return s.includes('cable') || s.includes('vb-audio') || s.includes('voicemeeter') ||
                    s.includes('virtual') || s.includes('stereo mix') || s.includes('mixage');
           };
 
           const savedMic = localStorage.getItem('freepad_selected_mic');
           const currentMicObj = inputs.find(d => d.deviceId === savedMic);
-          
+
           const physicalMics = inputs.filter(d => !isVirtualDevice(d.label) && d.deviceId !== 'default' && d.deviceId !== 'communications');
           const fallbackMics = inputs.filter(d => !isVirtualDevice(d.label));
           const bestRealMic = physicalMics[0] || fallbackMics[0] || inputs.find(d => d.deviceId !== 'default') || inputs[0] || null;
 
-          const needsAutoSelect = !savedMic || 
-                                  savedMic === 'default' || 
-                                  !currentMicObj || 
+          const needsAutoSelect = !savedMic ||
+                                  savedMic === 'default' ||
+                                  !currentMicObj ||
                                   isVirtualDevice(currentMicObj.label);
 
           if (needsAutoSelect && bestRealMic) {
@@ -515,18 +639,13 @@ export default function App() {
           console.warn("Device enumeration:", e);
         }
       }
-    };
+    }, 60);
 
-    scanDevices();
-  }, []);
+    return () => clearTimeout(timer);
+  }, [isUpdateLocked]);
 
-  // Configure SoundEngine callbacks
+  // Configure SoundEngine callbacks (no onTimeUpdate here — VolumeControls subscribes directly!)
   useEffect(() => {
-    soundEngine.onTimeUpdate = (curr, dur) => {
-      setCurrentTime(curr);
-      setDuration(dur);
-    };
-
     soundEngine.onStateChange = () => {
       setIsPlaying(soundEngine.isPlaying);
       setIsPaused(soundEngine.isPaused);
@@ -537,18 +656,17 @@ export default function App() {
       setIsPlaying(false);
       setIsPaused(false);
       setCurrentPlayingId(null);
-      setCurrentTime(0);
     };
 
     return () => {
-      soundEngine.onTimeUpdate = null;
       soundEngine.onStateChange = null;
       soundEngine.onEnded = null;
     };
   }, []);
 
-  // Sync audioClipRecorder status
+  // Sync audioClipRecorder status (deferred until update gate clears)
   useEffect(() => {
+    if (isUpdateLocked) return;
     audioClipRecorder.onStatusChange = (status) => {
       setIsReplayListening(status === 'listening');
     };
@@ -563,7 +681,7 @@ export default function App() {
     return () => {
       audioClipRecorder.onStatusChange = null;
     };
-  }, []);
+  }, [isUpdateLocked]);
 
   const handleToggleReplayListening = async () => {
     try {
@@ -670,12 +788,14 @@ export default function App() {
     }
   }, [clipDuration, replaySource, selectedMicInput]);
 
-  // Sync sounds & categories with Stream Deck Mobile
+  // Sync sounds & categories with Stream Deck Mobile (debounced)
   useEffect(() => {
-    if (window.electronAPI?.syncRemoteSounds) {
+    if (!isDiskLoaded || !window.electronAPI?.syncRemoteSounds) return;
+    const timer = setTimeout(() => {
       window.electronAPI.syncRemoteSounds({ sounds, categories });
-    }
-  }, [sounds, categories]);
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [sounds, categories, isDiskLoaded]);
 
   // Broadcast playback state to Stream Deck Mobile
   useEffect(() => {
@@ -692,6 +812,7 @@ export default function App() {
   useEffect(() => {
     if (window.electronAPI?.onRemotePlaySound) {
       const cleanupPlay = window.electronAPI.onRemotePlaySound((soundId) => {
+        if (isUpdateLockedRef.current) return;
         const sound = sounds.find((s) => s.id === soundId);
         if (sound) {
           soundEngine.play(sound);
@@ -712,6 +833,7 @@ export default function App() {
   // Global Keyboard listener
   useEffect(() => {
     const handleKeyDown = (e) => {
+      if (isUpdateLockedRef.current) return;
       if (e.repeat) return;
       if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
 
@@ -768,16 +890,31 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [sounds, profiles, activeProfile?.id, currentPlayingId, isPlaying, clipDuration]);
 
-  const filteredSounds = sounds.filter((s) => {
-    const matchesCategory = activeCategory === 'Tous les sons' || s.category === activeCategory;
-    const matchesSearch = s.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                          (s.hotkey && s.hotkey.toLowerCase().includes(searchQuery.toLowerCase()));
-    return matchesCategory && matchesSearch;
-  });
+  const filteredSounds = useMemo(() => {
+    const q = searchQuery.toLowerCase();
+    return sounds.filter((s) => {
+      const matchesCategory = activeCategory === 'Tous les sons' || s.category === activeCategory;
+      if (!matchesCategory) return false;
+      if (!q) return true;
+      return (
+        s.title.toLowerCase().includes(q) ||
+        (s.hotkey && s.hotkey.toLowerCase().includes(q))
+      );
+    });
+  }, [sounds, activeCategory, searchQuery]);
 
-  const currentSound = sounds.find((s) => s.id === currentPlayingId);
+  const existingSoundUrls = useMemo(
+    () => sounds.flatMap((s) => [s.url, s.sourceUrl].filter(Boolean)),
+    [sounds]
+  );
 
-  const handlePlaySound = async (sound) => {
+  const currentSound = useMemo(
+    () => sounds.find((s) => s.id === currentPlayingId),
+    [sounds, currentPlayingId]
+  );
+
+  const handlePlaySound = useCallback(async (sound) => {
+    if (isUpdateLockedRef.current) return;
     const ok = await soundEngine.play(sound);
     if (!ok) {
       const isDeadBlob = typeof sound.url === 'string' && sound.url.startsWith('blob:') && !sound.filePath;
@@ -808,10 +945,10 @@ export default function App() {
 
       alert(`Impossible de lire le son "${sound.title}". Le fichier ou l'URL est inaccessible.`);
     }
-  };
+  }, [setSounds]);
 
-  const handlePlayPause = async () => {
-    if (!currentSound) return;
+  const handlePlayPause = useCallback(async () => {
+    if (isUpdateLockedRef.current || !currentSound) return;
     if (isPlaying) {
       soundEngine.pause();
     } else if (isPaused) {
@@ -822,9 +959,9 @@ export default function App() {
         alert(`Impossible de lire le son "${currentSound.title}".`);
       }
     }
-  };
+  }, [currentSound, isPlaying, isPaused]);
 
-  const handleStop = () => soundEngine.stop();
+  const handleStop = useCallback(() => soundEngine.stop(), []);
 
   const handleAddFiles = async (files, options = {}) => {
     const targetProfileId = options.targetProfileId || activeProfile?.id || activeProfileId;
@@ -919,7 +1056,7 @@ export default function App() {
               const ab = await file.arrayBuffer();
               res = await window.electronAPI.saveLocalSound({
                 fileName: file.name,
-                bytes: Array.from(new Uint8Array(ab)),
+                bytes: new Uint8Array(ab),
               });
             }
             if (res?.success && res.filePath) {
@@ -1619,19 +1756,25 @@ export default function App() {
         )}
 
         {viewMode === 'myinstants' ? (
-          <MyInstantsTab
-            onImportSound={handleImportFromMyInstants}
-            existingSoundUrls={sounds.flatMap((s) => [s.url, s.sourceUrl].filter(Boolean))}
-          />
+          <Suspense fallback={<TabLoadingFallback />}>
+            <MyInstantsTab
+              onImportSound={handleImportFromMyInstants}
+              existingSoundUrls={existingSoundUrls}
+            />
+          </Suspense>
         ) : viewMode === 'voicemod' ? (
-          <VoicemodTab
-            onImportSound={handleImportFromMyInstants}
-            existingSoundUrls={sounds.flatMap((s) => [s.url, s.sourceUrl].filter(Boolean))}
-          />
+          <Suspense fallback={<TabLoadingFallback />}>
+            <VoicemodTab
+              onImportSound={handleImportFromMyInstants}
+              existingSoundUrls={existingSoundUrls}
+            />
+          </Suspense>
         ) : viewMode === 'tts' ? (
-          <AiVoiceStudioPanel
-            onAddToSoundboard={handleAddTtsSound}
-          />
+          <Suspense fallback={<TabLoadingFallback />}>
+            <AiVoiceStudioPanel
+              onAddToSoundboard={handleAddTtsSound}
+            />
+          </Suspense>
         ) : viewMode === 'grid' ? (
           <SoundPadGrid
             sounds={filteredSounds}
@@ -1684,92 +1827,115 @@ export default function App() {
           currentSound={currentSound}
           onPlayPause={handlePlayPause}
           onStop={handleStop}
-          currentTime={currentTime}
-          duration={duration}
         />
       </footer>
 
-      {/* MODALS */}
-      <HotkeyModal
-        sound={hotkeySound}
-        isOpen={!!hotkeySound}
-        onClose={() => setHotkeySound(null)}
-        onSave={(soundId, hotkey) => {
-          setSounds((prev) =>
-            prev.map((s) => (s.id === soundId ? { ...s, hotkey } : s))
-          );
-        }}
-      />
+      {/* LAZY-LOADED MODALS (mounted only when open) */}
+      {hotkeySound && (
+        <Suspense fallback={null}>
+          <HotkeyModal
+            sound={hotkeySound}
+            isOpen={true}
+            onClose={() => setHotkeySound(null)}
+            onSave={(soundId, hotkey) => {
+              setSounds((prev) =>
+                prev.map((s) => (s.id === soundId ? { ...s, hotkey } : s))
+              );
+            }}
+          />
+        </Suspense>
+      )}
 
-      <SettingsModal
-        isOpen={isSettingsOpen}
-        onClose={() => setIsSettingsOpen(false)}
-        onImportSpl={handleImportSpl}
-        onExportSpl={handleExportSpl}
-        audioDevices={audioDevices}
-        audioInputDevices={audioInputDevices}
-        localOutput={localOutput}
-        setLocalOutput={setLocalOutput}
-        broadcastOutput={broadcastOutput}
-        setBroadcastOutput={setBroadcastOutput}
-        selectedMicInput={selectedMicInput}
-        setSelectedMicInput={setSelectedMicInput}
-        isMicPassthrough={isMicPassthrough}
-        setIsMicPassthrough={setIsMicPassthrough}
-        realMicVol={realMicVol}
-        setRealMicVol={setRealMicVol}
-        injectionMode={injectionMode}
-        setInjectionMode={setInjectionMode}
-        loudnessBoost={loudnessBoost}
-        setLoudnessBoost={setLoudnessBoost}
-        includeMicInClip={includeMicInClip}
-        onToggleIncludeMicInClip={handleToggleIncludeMicInClip}
-      />
+      {isSettingsOpen && (
+        <Suspense fallback={null}>
+          <SettingsModal
+            isOpen={true}
+            onClose={() => setIsSettingsOpen(false)}
+            onImportSpl={handleImportSpl}
+            onExportSpl={handleExportSpl}
+            audioDevices={audioDevices}
+            audioInputDevices={audioInputDevices}
+            localOutput={localOutput}
+            setLocalOutput={setLocalOutput}
+            broadcastOutput={broadcastOutput}
+            setBroadcastOutput={setBroadcastOutput}
+            selectedMicInput={selectedMicInput}
+            setSelectedMicInput={setSelectedMicInput}
+            isMicPassthrough={isMicPassthrough}
+            setIsMicPassthrough={setIsMicPassthrough}
+            realMicVol={realMicVol}
+            setRealMicVol={setRealMicVol}
+            injectionMode={injectionMode}
+            setInjectionMode={setInjectionMode}
+            loudnessBoost={loudnessBoost}
+            setLoudnessBoost={setLoudnessBoost}
+            includeMicInClip={includeMicInClip}
+            onToggleIncludeMicInClip={handleToggleIncludeMicInClip}
+          />
+        </Suspense>
+      )}
 
-      <RemoteControlModal
-        isOpen={isRemoteModalOpen}
-        onClose={() => setIsRemoteModalOpen(false)}
-      />
+      {isRemoteModalOpen && (
+        <Suspense fallback={null}>
+          <RemoteControlModal
+            isOpen={true}
+            onClose={() => setIsRemoteModalOpen(false)}
+          />
+        </Suspense>
+      )}
 
-      <MediaImportModal
-        isOpen={isImportModalOpen}
-        onClose={() => setIsImportModalOpen(false)}
-        onImportComplete={handleImportMediaSound}
-        categories={categories}
-      />
+      {isImportModalOpen && (
+        <Suspense fallback={null}>
+          <MediaImportModal
+            isOpen={true}
+            onClose={() => setIsImportModalOpen(false)}
+            onImportComplete={handleImportMediaSound}
+            categories={categories}
+          />
+        </Suspense>
+      )}
 
-      <AudioTrimmerModal
-        sound={trimmingSound}
-        isOpen={!!trimmingSound}
-        onClose={() => setTrimmingSound(null)}
-        onSave={handleSaveTrimmedSound}
-      />
+      {trimmingSound && (
+        <Suspense fallback={null}>
+          <AudioTrimmerModal
+            sound={trimmingSound}
+            isOpen={true}
+            onClose={() => setTrimmingSound(null)}
+            onSave={handleSaveTrimmedSound}
+          />
+        </Suspense>
+      )}
 
-      <UpdateModal
-        isOpen={updateModalOpen}
-        onClose={() => setUpdateModalOpen(false)}
-        updateInfo={updateInfo}
-      />
+      {isRemixModalOpen && (
+        <Suspense fallback={null}>
+          <InstantRemixModal
+            isOpen={true}
+            onClose={() => setIsRemixModalOpen(false)}
+            onAddSound={(newSound) => {
+              setSounds((prev) => [newSound, ...prev]);
+              showToast(`Remix ajouté à votre bibliothèque : ${newSound.title}`, 'success');
+            }}
+          />
+        </Suspense>
+      )}
 
-      <InstantRemixModal
-        isOpen={isRemixModalOpen}
-        onClose={() => setIsRemixModalOpen(false)}
-        onAddSound={(newSound) => {
-          setSounds((prev) => [newSound, ...prev]);
-          showToast(`Remix ajouté à votre bibliothèque : ${newSound.title}`, 'success');
-        }}
-      />
+      {profileModalState.isOpen && (
+        <Suspense fallback={null}>
+          <ProfileModal
+            isOpen={true}
+            mode={profileModalState.mode}
+            profile={profileModalState.profile}
+            canDelete={profiles.length > 1}
+            onClose={() => setProfileModalState({ isOpen: false, mode: 'create', profile: null })}
+            onSave={handleSaveProfile}
+            onDuplicate={handleDuplicateProfile}
+            onDelete={handleDeleteProfile}
+          />
+        </Suspense>
+      )}
 
-      <ProfileModal
-        isOpen={profileModalState.isOpen}
-        mode={profileModalState.mode}
-        profile={profileModalState.profile}
-        canDelete={profiles.length > 1}
-        onClose={() => setProfileModalState({ isOpen: false, mode: 'create', profile: null })}
-        onSave={handleSaveProfile}
-        onDuplicate={handleDuplicateProfile}
-        onDelete={handleDeleteProfile}
-      />
+      {/* MANDATORY ZERO-DELAY UPDATE LOCK (Unclosable when update is required) */}
+      <UpdateModal updateState={updateState} />
     </div>
   );
 }

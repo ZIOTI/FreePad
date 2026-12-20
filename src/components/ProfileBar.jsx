@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, memo } from 'react';
 import { Plus, ChevronLeft, ChevronRight, Pencil, Layers, Copy, ArrowRight } from 'lucide-react';
 import { PROFILE_COLORS, isExternalFileDrag } from '../utils/profileStorage';
 
-export default function ProfileBar({
+function ProfileBar({
   profiles,
   activeProfileId,
   onSelectProfile,
@@ -93,7 +93,11 @@ export default function ProfileBar({
                       e.preventDefault();
                       e.stopPropagation();
                       e.dataTransfer.dropEffect = isCopy ? 'copy' : 'move';
-                      setHoverTarget({ id: profile.id, mode: 'drop-sound', copy: isCopy });
+                      setHoverTarget((prev) =>
+                        prev?.id === profile.id && prev?.mode === 'drop-sound' && prev?.copy === isCopy
+                          ? prev
+                          : { id: profile.id, mode: 'drop-sound', copy: isCopy }
+                      );
                     }
                     return;
                   }
@@ -103,7 +107,11 @@ export default function ProfileBar({
                     e.stopPropagation();
                     const rect = e.currentTarget.getBoundingClientRect();
                     const mode = e.clientX - rect.left < rect.width / 2 ? 'before' : 'after';
-                    setHoverTarget({ id: profile.id, mode, copy: false });
+                    setHoverTarget((prev) =>
+                      prev?.id === profile.id && prev?.mode === mode
+                        ? prev
+                        : { id: profile.id, mode, copy: false }
+                    );
                     return;
                   }
 
@@ -111,7 +119,11 @@ export default function ProfileBar({
                     e.preventDefault();
                     e.stopPropagation();
                     e.dataTransfer.dropEffect = 'copy';
-                    setHoverTarget({ id: profile.id, mode: 'drop-files', copy: true });
+                    setHoverTarget((prev) =>
+                      prev?.id === profile.id && prev?.mode === 'drop-files'
+                        ? prev
+                        : { id: profile.id, mode: 'drop-files', copy: true }
+                    );
                   }
                 }}
                 onDragLeave={(e) => {
@@ -233,3 +245,5 @@ export default function ProfileBar({
     </div>
   );
 }
+
+export default memo(ProfileBar);

@@ -1,9 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, memo } from 'react';
 import { Play, Pause, Keyboard, Trash2, Scissors, Download, Plus, GripVertical } from 'lucide-react';
 import SoundLogo from './SoundLogo';
 import { hasSoundImage } from '../utils/soundImage';
 
-export default function SoundPadGrid({
+function SoundPadGrid({
   sounds,
   currentPlayingId,
   isPlaying,
@@ -49,7 +49,9 @@ export default function SoundPadGrid({
               e.dataTransfer.dropEffect = 'move';
               const rect = e.currentTarget.getBoundingClientRect();
               const position = e.clientX - rect.left < rect.width / 2 ? 'before' : 'after';
-              setDropIndicator({ id: sound.id, position });
+              setDropIndicator((prev) =>
+                prev?.id === sound.id && prev?.position === position ? prev : { id: sound.id, position }
+              );
             }}
             onDragLeave={(e) => {
               if (!e.currentTarget.contains(e.relatedTarget)) {
@@ -261,3 +263,5 @@ export default function SoundPadGrid({
     </div>
   );
 }
+
+export default memo(SoundPadGrid);

@@ -1,8 +1,8 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo, memo } from 'react';
 import { Plus, X, Check } from 'lucide-react';
 import { isExternalFileDrag } from '../utils/profileStorage';
 
-export default function CategoryBar({
+function CategoryBar({
   categories,
   sounds,
   activeCategory,
@@ -20,6 +20,15 @@ export default function CategoryBar({
   const [isAdding, setIsAdding] = useState(false);
   const [newCatName, setNewCatName] = useState('');
 
+  const categoryCounts = useMemo(() => {
+    const counts = Object.create(null);
+    for (let i = 0; i < sounds.length; i++) {
+      const c = sounds[i].category;
+      if (c) counts[c] = (counts[c] || 0) + 1;
+    }
+    return counts;
+  }, [sounds]);
+
   const submitNewCategory = (e) => {
     e?.preventDefault();
     const trimmed = newCatName.trim();
@@ -35,7 +44,7 @@ export default function CategoryBar({
       {categories.map((cat) => {
         const isAll = cat === 'Tous les sons';
         const isLockedDefault = isAll || cat === 'Mes sons';
-        const count = isAll ? sounds.length : sounds.filter((s) => s.category === cat).length;
+        const count = isAll ? sounds.length : (categoryCounts[cat] || 0);
         const isActive = activeCategory === cat;
         const isHovered = hoverTarget?.cat === cat;
         const isSoundDrop = isHovered && hoverTarget?.mode === 'drop-sound';
@@ -66,7 +75,9 @@ export default function CategoryBar({
                 e.preventDefault();
                 e.stopPropagation();
                 e.dataTransfer.dropEffect = 'move';
-                setHoverTarget({ cat, mode: 'drop-sound' });
+                setHoverTarget((prev) =>
+                  prev?.cat === cat && prev?.mode === 'drop-sound' ? prev : { cat, mode: 'drop-sound' }
+                );
                 return;
               }
 
@@ -75,7 +86,9 @@ export default function CategoryBar({
                 e.stopPropagation();
                 const rect = e.currentTarget.getBoundingClientRect();
                 const mode = e.clientX - rect.left < rect.width / 2 ? 'before' : 'after';
-                setHoverTarget({ cat, mode });
+                setHoverTarget((prev) =>
+                  prev?.cat === cat && prev?.mode === mode ? prev : { cat, mode }
+                );
                 return;
               }
 
@@ -83,7 +96,9 @@ export default function CategoryBar({
                 e.preventDefault();
                 e.stopPropagation();
                 e.dataTransfer.dropEffect = 'copy';
-                setHoverTarget({ cat, mode: 'drop-files' });
+                setHoverTarget((prev) =>
+                  prev?.cat === cat && prev?.mode === 'drop-files' ? prev : { cat, mode: 'drop-files' }
+                );
               }
             }}
             onDragLeave={(e) => {
@@ -203,3 +218,5 @@ export default function CategoryBar({
     </div>
   );
 }
+
+export default memo(CategoryBar);

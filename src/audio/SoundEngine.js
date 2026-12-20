@@ -6,7 +6,20 @@ class SoundEngine {
   constructor() {
     this.ctx = null;
     this.broadcastCtx = null;
-    this.audioCache = new Map(); // url -> AudioBuffer
+    this.audioCache = new Map(); // url -> AudioBuffer (LRU bounded)
+    this.maxAudioCacheEntries = 40;
+    this.pcmCache = new Map(); // key -> Uint8Array (LRU bounded)
+    this.maxPcmCacheEntries = 16;
+    this.maxPcmCacheBytes = 24 * 1024 * 1024;
+    this.pcmCacheBytes = 0;
+
+    // Reusable analyser buffers (zero 60 FPS GC churn)
+    this._micFloatData = null;
+    this._micByteData = null;
+    this._vizData = null;
+
+    // Time subscribers (prevents 60 FPS full-App React re-renders)
+    this.timeListeners = new Set();
 
     // Sources and state
     this.currentSources = [];
@@ -57,37 +70,124 @@ class SoundEngine {
     this.rafId = null;
   }
 
-  async get48kMonoPcm(buffer, volumeMultiplier = 1.0, loudnessBoost = 1.0, startOffset = 0) {
+  subscribeTime(listener) {
+    if (typeof listener !== 'function') return () => {};
+    this.timeListeners.add(listener);
+    // Push current snapshot immediately
+    if (this.duration > 0) {
+      const curr = this.isPlaying && this.ctx
+        ? (this.ctx.currentTime - this.startTime) % this.duration
+        : this.pauseOffset;
+      listener(curr, this.duration);
+    } else {
+      listener(0, 0);
+    }
+    return () => this.timeListeners.delete(listener);
+  }
+
+  _emitTimeUpdate(curr, dur) {
+    if (this.onTimeUpdate) this.onTimeUpdate(curr, dur);
+    if (this.timeListeners.size > 0) {
+      for (const fn of this.timeListeners) {
+        try { fn(curr, dur); } catch {}
+      }
+    }
+  }
+
+  _setPcmCache(key, uint8) {
+    if (!key || !uint8 || uint8.byteLength > 8 * 1024 * 1024) return;
+    if (this.pcmCache.has(key)) {
+      const prev = this.pcmCache.get(key);
+      this.pcmCacheBytes -= prev.byteLength;
+      this.pcmCache.delete(key);
+    }
+    while (
+      this.pcmCache.size >= this.maxPcmCacheEntries ||
+      this.pcmCacheBytes + uint8.byteLength > this.maxPcmCacheBytes
+    ) {
+      const oldestKey = this.pcmCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldest = this.pcmCache.get(oldestKey);
+      this.pcmCacheBytes -= oldest.byteLength;
+      this.pcmCache.delete(oldestKey);
+    }
+    this.pcmCache.set(key, uint8);
+    this.pcmCacheBytes += uint8.byteLength;
+  }
+
+  async get48kMonoPcm(buffer, volumeMultiplier = 1.0, loudnessBoost = 1.0, startOffset = 0, cacheKey = null) {
     try {
-      const targetSampleRate = 48000;
-      const duration = Math.max(0.01, buffer.duration - startOffset);
-      const numFrames = Math.ceil(duration * targetSampleRate);
-      const OfflineAudioContextClass = window.OfflineAudioContext || window.webkitOfflineAudioContext;
-      const offlineCtx = new OfflineAudioContextClass(1, numFrames, targetSampleRate);
-
-      const src = offlineCtx.createBufferSource();
-      src.buffer = buffer;
-
-      const gain = offlineCtx.createGain();
-      // Keep clear sound level without digital distortion / clipping
       const effectiveGain = Math.min(1.15, (volumeMultiplier || 1.0) * (loudnessBoost || 1.0));
-      gain.gain.setValueAtTime(effectiveGain, 0);
+      const fullKey = cacheKey
+        ? `${cacheKey}|${effectiveGain.toFixed(2)}|${startOffset.toFixed(2)}`
+        : null;
+      if (fullKey && this.pcmCache.has(fullKey)) {
+        const hit = this.pcmCache.get(fullKey);
+        this.pcmCache.delete(fullKey);
+        this.pcmCache.set(fullKey, hit);
+        return hit;
+      }
 
-      src.connect(gain);
-      gain.connect(offlineCtx.destination);
+      const targetSampleRate = 48000;
+      let float32;
 
-      src.start(0, startOffset);
-      const rendered = await offlineCtx.startRendering();
-      const float32 = rendered.getChannelData(0);
+      // Ultra-fast path: avoid spinning up an OfflineAudioContext when buffer is already 48 kHz!
+      if (buffer.sampleRate === targetSampleRate) {
+        const startFrame = Math.min(buffer.length, Math.max(0, Math.floor(startOffset * targetSampleRate)));
+        const numFrames = Math.max(1, buffer.length - startFrame);
+        float32 = new Float32Array(numFrames);
+        const channels = buffer.numberOfChannels;
+        if (channels === 1) {
+          const ch0 = buffer.getChannelData(0);
+          for (let i = 0; i < numFrames; i++) {
+            let v = ch0[startFrame + i] * effectiveGain;
+            if (v > 1.0) v = 1.0;
+            else if (v < -1.0) v = -1.0;
+            float32[i] = v;
+          }
+        } else {
+          const chData = [];
+          for (let c = 0; c < channels; c++) chData.push(buffer.getChannelData(c));
+          const scale = effectiveGain / channels;
+          for (let i = 0; i < numFrames; i++) {
+            let sum = 0;
+            const idx = startFrame + i;
+            for (let c = 0; c < channels; c++) sum += chData[c][idx];
+            let v = sum * scale;
+            if (v > 1.0) v = 1.0;
+            else if (v < -1.0) v = -1.0;
+            float32[i] = v;
+          }
+        }
+      } else {
+        const duration = Math.max(0.01, buffer.duration - startOffset);
+        const numFrames = Math.ceil(duration * targetSampleRate);
+        const OfflineAudioContextClass = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+        const offlineCtx = new OfflineAudioContextClass(1, numFrames, targetSampleRate);
 
-      // Clamp samples cleanly to [-1.0, 1.0] to avoid DAC / Discord saturation
-      for (let i = 0; i < float32.length; i++) {
-        if (float32[i] > 1.0) float32[i] = 1.0;
-        else if (float32[i] < -1.0) float32[i] = -1.0;
+        const src = offlineCtx.createBufferSource();
+        src.buffer = buffer;
+
+        const gain = offlineCtx.createGain();
+        gain.gain.setValueAtTime(effectiveGain, 0);
+
+        src.connect(gain);
+        gain.connect(offlineCtx.destination);
+
+        src.start(0, startOffset);
+        const rendered = await offlineCtx.startRendering();
+        float32 = rendered.getChannelData(0);
+
+        // Clamp samples cleanly to [-1.0, 1.0] to avoid DAC / Discord saturation
+        for (let i = 0; i < float32.length; i++) {
+          if (float32[i] > 1.0) float32[i] = 1.0;
+          else if (float32[i] < -1.0) float32[i] = -1.0;
+        }
       }
 
       const bytes = new Uint8Array(float32.buffer, float32.byteOffset, float32.byteLength);
-      return Array.from(bytes);
+      if (fullKey) this._setPcmCache(fullKey, bytes);
+      return bytes;
     } catch (e) {
       console.warn("PCM conversion error:", e);
       return null;
@@ -119,7 +219,15 @@ class SoundEngine {
     // Connect Local Chain
     this.updateGraphRouting();
 
-    // Create Second AudioContext for Broadcast / Virtual Microphone (VB-Cable / FreePad / Voicemod)
+    // Only create secondary broadcast AudioContext when NOT in Direct APO mode (saves startup + audio thread overhead)
+    if (!this.isApoMode) {
+      this.ensureBroadcastCtx();
+    }
+  }
+
+  ensureBroadcastCtx() {
+    if (this.broadcastCtx) return this.broadcastCtx;
+    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
     try {
       this.broadcastCtx = new AudioContextClass({ latencyHint: 'interactive' });
 
@@ -150,6 +258,7 @@ class SoundEngine {
     } catch (e) {
       console.warn("Broadcast context:", e);
     }
+    return this.broadcastCtx;
   }
 
   ensureBroadcastBridge() {
@@ -413,13 +522,14 @@ class SoundEngine {
 
     // 2. Play in broadcast channel (Discord / Vocal)
     if (this.isApoMode) {
-      // Direct driver: send raw PCM to Windows APO driver
+      // Direct driver: send raw PCM Uint8Array directly to Windows APO driver (zero-copy IPC)
       if (window.electronAPI && typeof window.electronAPI.playApoPcm === 'function') {
-        const bytes = new Uint8Array(floatArr.buffer);
-        window.electronAPI.playApoPcm({ pcmArray: Array.from(bytes) }).catch(() => {});
+        const bytes = new Uint8Array(floatArr.buffer, floatArr.byteOffset, floatArr.byteLength);
+        window.electronAPI.playApoPcm({ pcmArray: bytes }).catch(() => {});
       }
     } else {
       // VB-Cable: send to broadcastCtx destination
+      this.ensureBroadcastCtx();
       if (this.broadcastCtx && this.broadcastGain) {
         try {
           const bBuf = this.broadcastCtx.createBuffer(1, frames, sr);
@@ -506,7 +616,10 @@ class SoundEngine {
       throw new Error('URL audio manquante');
     }
     if (this.audioCache.has(url)) {
-      return this.audioCache.get(url);
+      const cached = this.audioCache.get(url);
+      this.audioCache.delete(url);
+      this.audioCache.set(url, cached);
+      return cached;
     }
 
     await this.init();
@@ -520,7 +633,13 @@ class SoundEngine {
       try {
         const res = await window.electronAPI.fetchAudio(url);
         if (res && res.success && res.data) {
-          arrayBuffer = new Uint8Array(res.data).buffer;
+          if (res.data instanceof ArrayBuffer) {
+            arrayBuffer = res.data;
+          } else if (ArrayBuffer.isView(res.data)) {
+            arrayBuffer = res.data.buffer.slice(res.data.byteOffset, res.data.byteOffset + res.data.byteLength);
+          } else if (Array.isArray(res.data)) {
+            arrayBuffer = new Uint8Array(res.data).buffer;
+          }
         }
       } catch (e) {
         console.warn("electronAPI.fetchAudio error, falling back to direct fetch:", e);
@@ -529,7 +648,6 @@ class SoundEngine {
 
     // 2. Direct browser fetch (for blob:, data:, or browser-only mode)
     if (!arrayBuffer) {
-      // Do not attempt browser fetch on raw Windows/POSIX filesystem paths
       const isRawFsPath = /^[a-zA-Z]:[\\/]/.test(url) || url.startsWith('\\\\');
       if (isRawFsPath) {
         throw new Error(`Fichier local introuvable: ${url}`);
@@ -539,7 +657,11 @@ class SoundEngine {
       arrayBuffer = await response.arrayBuffer();
     }
 
-    const audioBuffer = await this.ctx.decodeAudioData(arrayBuffer.slice(0));
+    const audioBuffer = await this.ctx.decodeAudioData(arrayBuffer);
+    if (this.audioCache.size >= this.maxAudioCacheEntries) {
+      const oldestKey = this.audioCache.keys().next().value;
+      if (oldestKey !== undefined) this.audioCache.delete(oldestKey);
+    }
     this.audioCache.set(url, audioBuffer);
     return audioBuffer;
   }
@@ -653,9 +775,9 @@ class SoundEngine {
 
       // 2. Route according to injection mode (Strictly mutually exclusive - zero duplicate playback)
       if (this.isApoMode) {
-        // Direct Hardware APO Injection: injects raw PCM directly into physical mic driver
+        // Direct Hardware APO Injection: injects raw PCM Uint8Array directly into physical mic driver
         if (window.electronAPI && typeof window.electronAPI.playApoPcm === 'function') {
-          this.get48kMonoPcm(buffer, vol, this.loudnessBoost, offset).then((pcmArray) => {
+          this.get48kMonoPcm(buffer, vol, this.loudnessBoost, offset, sound.id || sound.filePath || sound.url).then((pcmArray) => {
             if (sessionId === this.playSessionId && pcmArray && this.isPlaying && this.currentSoundId === sound.id) {
               window.electronAPI.playApoPcm({ pcmArray });
             }
@@ -665,6 +787,7 @@ class SoundEngine {
         }
       } else {
         // Virtual Cable Mode: injects strictly into broadcastCtx (VB-Cable Input)
+        this.ensureBroadcastCtx();
         if (this.broadcastCtx && this.broadcastGain) {
           const broadcastSource = this.broadcastCtx.createBufferSource();
           broadcastSource.buffer = buffer;
@@ -753,6 +876,7 @@ class SoundEngine {
           });
         }
       } else {
+        this.ensureBroadcastCtx();
         if (this.broadcastCtx && this.broadcastGain) {
           const broadcastSource = this.broadcastCtx.createBufferSource();
           broadcastSource.buffer = buffer;
@@ -831,6 +955,7 @@ class SoundEngine {
 
     if (notify && this.onEnded && oldId) this.onEnded(oldId);
     if (notify && this.onStateChange) this.onStateChange();
+    this._emitTimeUpdate(0, 0);
   }
 
   seek(timePercent, sound) {
@@ -840,7 +965,7 @@ class SoundEngine {
       this.play(sound, targetTime);
     } else {
       this.pauseOffset = targetTime;
-      if (this.onTimeUpdate) this.onTimeUpdate(targetTime, this.duration);
+      this._emitTimeUpdate(targetTime, this.duration);
     }
   }
 
@@ -849,7 +974,7 @@ class SoundEngine {
     const update = () => {
       if (this.isPlaying && this.ctx) {
         const current = (this.ctx.currentTime - this.startTime) % this.duration;
-        if (this.onTimeUpdate) this.onTimeUpdate(current, this.duration);
+        this._emitTimeUpdate(current, this.duration);
         this.rafId = requestAnimationFrame(update);
       }
     };
@@ -902,7 +1027,10 @@ class SoundEngine {
     let count = 0;
 
     if (typeof this.micAnalyser.getFloatTimeDomainData === 'function') {
-      const timeData = new Float32Array(this.micAnalyser.fftSize);
+      if (!this._micFloatData || this._micFloatData.length !== this.micAnalyser.fftSize) {
+        this._micFloatData = new Float32Array(this.micAnalyser.fftSize);
+      }
+      const timeData = this._micFloatData;
       this.micAnalyser.getFloatTimeDomainData(timeData);
       count = timeData.length;
       for (let i = 0; i < count; i++) {
@@ -912,7 +1040,10 @@ class SoundEngine {
         sumSquares += val * val;
       }
     } else {
-      const byteData = new Uint8Array(this.micAnalyser.fftSize);
+      if (!this._micByteData || this._micByteData.length !== this.micAnalyser.fftSize) {
+        this._micByteData = new Uint8Array(this.micAnalyser.fftSize);
+      }
+      const byteData = this._micByteData;
       this.micAnalyser.getByteTimeDomainData(byteData);
       count = byteData.length;
       for (let i = 0; i < count; i++) {
@@ -939,9 +1070,11 @@ class SoundEngine {
 
   getVisualizerData() {
     if (!this.analyser) return new Uint8Array(0);
-    const data = new Uint8Array(this.analyser.frequencyBinCount);
-    this.analyser.getByteFrequencyData(data);
-    return data;
+    if (!this._vizData || this._vizData.length !== this.analyser.frequencyBinCount) {
+      this._vizData = new Uint8Array(this.analyser.frequencyBinCount);
+    }
+    this.analyser.getByteFrequencyData(this._vizData);
+    return this._vizData;
   }
 }
 

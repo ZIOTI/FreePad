@@ -73,10 +73,12 @@ export default function SettingsModal({
     try {
       if (window.electronAPI?.checkForUpdates) {
         const res = await window.electronAPI.checkForUpdates();
-        if (!res?.success) {
-          setUpdateStatusText(res?.error ? 'Serveur inaccessible' : 'À jour');
+        if (res?.updateAvailable) {
+          setUpdateStatusText(`v${res.version} trouvée !`);
+        } else if (!res?.success) {
+          setUpdateStatusText('Serveur inaccessible');
         } else {
-          setUpdateStatusText('Recherche effectuée');
+          setUpdateStatusText(`À jour (v${res.version || appVersion})`);
         }
       }
     } catch (err) {
@@ -615,7 +617,7 @@ export default function SettingsModal({
         {/* APP VERSION, BRANDING & UPDATER */}
         <div className="bg-slate-950/60 p-3 rounded-xl border border-slate-800 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
-            <img src="/icon.png" alt="FreePad" className="w-8 h-8 rounded-lg shadow-sm border border-cyan-500/30" />
+            <img src="./icon.png" alt="FreePad" className="w-8 h-8 rounded-lg shadow-sm border border-cyan-500/30" />
             <div>
               <div className="flex items-center gap-2">
                 <span className="text-xs font-bold text-white">FreePad</span>

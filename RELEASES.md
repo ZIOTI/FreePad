@@ -1,51 +1,52 @@
 # 🚀 Protocole Obligatoire des Releases FreePad
 
 > [!IMPORTANT]
-> **RÈGLE DU PROJET FREEPAD :**
-> À chaque nouvelle fonctionnalité ou correction majeure terminée, **une nouvelle version DOIT être compilée et publiée sur GitHub Releases**.
-> C'est ce qui permet à l'ensemble des utilisateurs et potes recevant l'application d'obtenir instantanément la pop-up :
-> **« Nouvelle mise à jour vX.X.X disponible ! [Mettre à jour] »**.
+> **RÈGLE ABSOLUE DU PROJET FREEPAD :**
+> **À chaque modification terminée** (nouvelle fonctionnalité, optimisation, correctif de bug), **une nouvelle version DOIT être incrémentée, compilée et publiée sur GitHub Releases**.
+>
+> Depuis la **v1.6.0**, FreePad vérifie **instantanément et sans délai** `latest.yml` dès le lancement et **oblige les utilisateurs à installer la nouvelle version** avant de pouvoir utiliser l'application.
+> Cette règle est également résumée dans [`AGENTS.md`](./AGENTS.md).
 
 ---
 
-### 📋 Checklist à suivre à chaque mise à jour :
+### 📋 Checklist obligatoire à chaque modification :
 
 #### 1️⃣ Incrémenter le numéro de version
-Dans `package.json`, mettre à jour le champ `"version"` :
-* `1.0.0` ➔ `1.0.1` (pour des corrections de bugs, patchs mineurs)
-* `1.0.0` ➔ `1.1.0` (pour une nouvelle fonctionnalité majeure comme Travis Scott F9, Bip Censure, etc.)
+Dans `package.json`, mettre à jour `"version"` :
+* `1.6.0` ➔ `1.6.1` (correction de bug, ajustement, patch mineur)
+* `1.6.0` ➔ `1.7.0` (nouvelle fonctionnalité ou refonte / optimisation majeure)
 
-#### 2️⃣ Compiler l'Installeur Windows & les Métadonnées
+#### 2️⃣ Mettre à jour les notes de release
+Mettre à jour `RELEASE_NAME` et `BODY` dans `scripts/publish_release.py` pour décrire clairement les nouveautés affichées dans l'écran de mise à jour obligatoire.
+
+#### 3️⃣ Compiler et vérifier l'installeur Windows
 Exécuter dans le dossier du projet :
 ```powershell
 npm run dist
 ```
-Cela produit dans le dossier `release/` :
-* `FreePad Setup X.X.X.exe` (Le nouvel installeur avec logo officiel)
-* `latest.yml` (Le fichier d'intégrité contenant le sha512 et la version pour l'auto-updater)
+Vérifier la présence dans `release/` des **3 fichiers obligatoires** :
+* `FreePad Setup X.X.X.exe` (installeur officiel Windows x64)
+* `FreePad Setup X.X.X.exe.blockmap` (mises à jour différentielles ultra-rapides)
+* `latest.yml` (métadonnées version + sha512 lues instantanément au lancement)
 
-#### 3️⃣ Sauvegarder le code sur GitHub
+#### 4️⃣ Sauvegarder et pousser le code sur GitHub
 ```powershell
 git add .
-git commit -m "feat: release vX.X.X - description des nouveautés"
+git commit -m "feat: description des nouveautés (vX.X.X) - Fait par zioti"
 git push origin main
 ```
 
-#### 4️⃣ Mettre en ligne la Release sur GitHub
-1. Se rendre sur : **https://github.com/ZIOTI/FreePad/releases**
-2. Cliquer sur **« Draft a new release »** (ou *Create a new release*).
-3. **Tag version :** Tape `vX.X.X` (ex: `v1.0.1`) et clique sur *Create new tag*.
-4. **Release title :** Ex: `FreePad v1.0.1 — Nouveautés audio & correctifs`
-5. **Description :** Liste rapide des nouveautés (pourquoi tes potes doivent cliquer sur Mettre à jour).
-6. **Pièces jointes obligatoires (Attach binaries) :**
-   * Glisser-déposer **`release/FreePad Setup X.X.X.exe`**
-   * Glisser-déposer **`release/latest.yml`**
-7. Cliquer sur le bouton vert **« Publish release »**.
+#### 5️⃣ Publier automatiquement la Release sur GitHub
+```powershell
+python scripts/publish_release.py
+```
+*(Ou manuellement sur **https://github.com/ZIOTI/FreePad/releases** avec le tag `vX.X.X` et les 3 pièces jointes : `FreePad-Setup-X.X.X.exe`, `FreePad-Setup-X.X.X.exe.blockmap` et `latest.yml`.)*
 
 ---
 
-### 🤖 Comportement de l'Assistant IA
-Chaque fois que l'utilisateur ou l'assistant termine une nouvelle fonctionnalité :
-1. L'assistant vérifie ce fichier `RELEASES.md`.
-2. L'assistant compile la version avec `npm run dist`.
-3. L'assistant prépare le commit git et rappelle les étapes de publication pour que la communauté et les potes soient toujours synchronisés.
+### 🤖 Comportement obligatoire de l'Assistant IA
+À **chaque** modification demandée par l'utilisateur :
+1. Respecter [`AGENTS.md`](./AGENTS.md) et ce fichier `RELEASES.md`.
+2. Incrémenter la version dans `package.json` et mettre à jour `scripts/publish_release.py`.
+3. Compiler et vérifier le build (`npm run build` + `electron-builder --win --x64 --publish never`).
+4. Committer, pousser sur `main` et publier la GitHub Release avec `latest.yml`, `.exe` et `.blockmap`.

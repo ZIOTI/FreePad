@@ -1,10 +1,17 @@
-import React from 'react';
-import { Volume2, VolumeX, Mic, MicOff, Shield, ShieldCheck, Repeat, Square, Play, Pause, Crown, Radio } from 'lucide-react';
+import React, { useEffect, useRef, memo } from 'react';
+import { Volume2, VolumeX, Mic, MicOff, Shield, ShieldCheck, Repeat, Square, Play, Pause, Crown } from 'lucide-react';
 import soundEngine from '../audio/SoundEngine';
 import SoundLogo from './SoundLogo';
 import { hasSoundImage } from '../utils/soundImage';
 
-export default function VolumeControls({
+function formatTime(seconds) {
+  if (!seconds || isNaN(seconds)) return '0:00';
+  const m = Math.floor(seconds / 60);
+  const s = Math.floor(seconds % 60);
+  return `${m}:${s < 10 ? '0' : ''}${s}`;
+}
+
+function VolumeControls({
   headphonesVol,
   setHeadphonesVol,
   micVol,
@@ -17,18 +24,28 @@ export default function VolumeControls({
   isPaused,
   currentSound,
   onPlayPause,
-  onStop,
-  currentTime,
-  duration
+  onStop
 }) {
-  const formatTime = (seconds) => {
-    if (!seconds || isNaN(seconds)) return '0:00';
-    const m = Math.floor(seconds / 60);
-    const s = Math.floor(seconds % 60);
-    return `${m}:${s < 10 ? '0' : ''}${s}`;
-  };
+  const progressBarRef = useRef(null);
+  const timeLabelRef = useRef(null);
+  const lastTimeTextRef = useRef('0:00 / 0:00');
 
-  const progressPercent = duration > 0 ? (currentTime / duration) * 100 : 0;
+  // Direct DOM progress subscription: 60 FPS smooth bar with ZERO React re-renders!
+  useEffect(() => {
+    return soundEngine.subscribeTime((curr, dur) => {
+      if (progressBarRef.current) {
+        const pct = dur > 0 ? Math.max(0, Math.min(100, (curr / dur) * 100)) : 0;
+        progressBarRef.current.style.width = `${pct}%`;
+      }
+      if (timeLabelRef.current) {
+        const label = `${formatTime(curr)} / ${formatTime(dur)}`;
+        if (label !== lastTimeTextRef.current) {
+          lastTimeTextRef.current = label;
+          timeLabelRef.current.textContent = label;
+        }
+      }
+    });
+  }, []);
 
   return (
     <div className="bg-[#0e111a]/95 backdrop-blur-xl border border-white/[0.08] rounded-2xl p-3 shadow-2xl shadow-black/60 flex flex-col gap-2.5">
@@ -113,8 +130,8 @@ export default function VolumeControls({
               <span className="font-medium text-slate-200 truncate max-w-[220px]">
                 {currentSound ? currentSound.title : 'Aucun son en cours'}
               </span>
-              <span className="font-mono text-[11px] text-slate-400 shrink-0">
-                {formatTime(currentTime)} / {formatTime(duration)}
+              <span ref={timeLabelRef} className="font-mono text-[11px] text-slate-400 shrink-0">
+                0:00 / 0:00
               </span>
             </div>
             {/* Progress bar */}
@@ -127,8 +144,9 @@ export default function VolumeControls({
               }}
             >
               <div
-                className="bg-gradient-to-r from-indigo-500 via-cyan-400 to-indigo-400 h-full rounded-full transition-all duration-75"
-                style={{ width: `${progressPercent}%` }}
+                ref={progressBarRef}
+                className="bg-gradient-to-r from-indigo-500 via-cyan-400 to-indigo-400 h-full rounded-full"
+                style={{ width: '0%', willChange: 'width' }}
               />
             </div>
           </div>
@@ -227,3 +245,5 @@ export default function VolumeControls({
     </div>
   );
 }
+
+export default memo(VolumeControls);

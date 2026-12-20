@@ -118,11 +118,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
     return () => ipcRenderer.removeListener('remote-stop-sound', handler);
   },
 
-  // Auto-Updater API
+  // Auto-Updater API (Zero-delay mandatory updater)
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
+  getUpdateState: () => ipcRenderer.invoke('get-update-state'),
   checkForUpdates: () => ipcRenderer.invoke('check-for-updates'),
   startDownloadUpdate: () => ipcRenderer.invoke('start-download-update'),
   quitAndInstallUpdate: () => ipcRenderer.invoke('quit-and-install-update'),
+  openExternalUrl: (url) => ipcRenderer.invoke('open-external-url', url),
+  quitApp: () => ipcRenderer.invoke('quit-app'),
+  onUpdateState: (callback) => {
+    const handler = (event, state) => callback(state);
+    ipcRenderer.on('update-state', handler);
+    return () => ipcRenderer.removeListener('update-state', handler);
+  },
   onUpdateAvailable: (callback) => {
     const handler = (event, data) => callback(data);
     ipcRenderer.on('update-available', handler);

@@ -1,9 +1,9 @@
-import React, { useState } from 'react';
+import React, { useState, memo } from 'react';
 import { Play, Pause, Trash2, Music2, Scissors, Download, GripVertical } from 'lucide-react';
 import SoundLogo from './SoundLogo';
 import { hasSoundImage } from '../utils/soundImage';
 
-export default function SoundListTable({
+function SoundListTable({
   sounds,
   currentPlayingId,
   isPlaying,
@@ -70,7 +70,9 @@ export default function SoundListTable({
                       e.dataTransfer.dropEffect = 'move';
                       const rect = e.currentTarget.getBoundingClientRect();
                       const position = e.clientY - rect.top < rect.height / 2 ? 'before' : 'after';
-                      setDropIndicator({ id: sound.id, position });
+                      setDropIndicator((prev) =>
+                        prev?.id === sound.id && prev?.position === position ? prev : { id: sound.id, position }
+                      );
                     }}
                     onDragLeave={(e) => {
                       if (!e.currentTarget.contains(e.relatedTarget)) {
@@ -236,3 +238,5 @@ export default function SoundListTable({
     </div>
   );
 }
+
+export default memo(SoundListTable);

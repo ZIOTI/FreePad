@@ -2,7 +2,11 @@ const http = require('http');
 const os = require('os');
 const path = require('path');
 const fs = require('fs');
-const QRCode = require('qrcode');
+let QRCodeModule = null;
+function getQRCode() {
+  if (!QRCodeModule) QRCodeModule = require('qrcode');
+  return QRCodeModule;
+}
 
 const IMAGE_MIME_TYPES = {
   '.jpg': 'image/jpeg',
@@ -59,6 +63,7 @@ function getLocalIpAddress() {
 }
 
 function broadcastSSE(data) {
+  if (sseClients.length === 0) return;
   const payload = `data: ${JSON.stringify(data)}\n\n`;
   sseClients = sseClients.filter((res) => {
     try {
@@ -817,7 +822,7 @@ async function getRemoteServerInfo() {
   const url = `http://${ip}:${currentPort}`;
   let qrDataUrl = '';
   try {
-    qrDataUrl = await QRCode.toDataURL(url, {
+    qrDataUrl = await getQRCode().toDataURL(url, {
       margin: 1.5,
       width: 256,
       color: {

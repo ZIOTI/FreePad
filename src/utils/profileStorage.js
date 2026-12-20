@@ -246,9 +246,9 @@ export function compactProfilesForStorage(profiles) {
   }));
 }
 
-export function safePersistToLocalStorage(profiles, activeProfileId) {
+export function safePersistToLocalStorage(profiles, activeProfileId, alreadyCompacted = false) {
   try {
-    const compacted = compactProfilesForStorage(profiles);
+    const compacted = alreadyCompacted ? profiles : compactProfilesForStorage(profiles);
     localStorage.setItem('freepad_profiles', JSON.stringify(compacted));
     const current = compacted.find((p) => p.id === activeProfileId) || compacted[0];
     if (current) {

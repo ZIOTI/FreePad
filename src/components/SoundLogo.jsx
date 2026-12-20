@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, memo } from 'react';
 import { getSoundImageCandidates } from '../utils/soundImage';
 
-export default function SoundLogo({
+function SoundLogo({
   sound,
   src,
   alt = '',
@@ -30,8 +30,11 @@ export default function SoundLogo({
       alt={alt || sound?.title || ''}
       className={className}
       loading="lazy"
+      decoding="async"
       draggable={false}
       onError={() => setIdx((prev) => prev + 1)}
     />
   );
 }
+
+export default memo(SoundLogo);

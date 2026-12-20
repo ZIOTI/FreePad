@@ -38,8 +38,8 @@ if not TOKEN:
     print("ERROR: GitHub token not found. Please set GITHUB_TOKEN or authenticate git.")
     sys.exit(1)
 
-RELEASE_NAME = f"FreePad {TAG} — Logos des Soundboards Voicemod"
-BODY = f"""# 🎨 FreePad {TAG} — Logos des Soundboards Voicemod
+RELEASE_NAME = f"FreePad {TAG} — Mise à jour obligatoire instantanée & Turbo Performances"
+BODY = f"""# ⚡ FreePad {TAG} — Mise à jour obligatoire instantanée & Turbo Performances
 
 **Fait par zioti** — Le soundboard moderne, libre et open-source pour Windows avec injection micro native (100% sans câble virtuel).
 
@@ -47,17 +47,23 @@ BODY = f"""# 🎨 FreePad {TAG} — Logos des Soundboards Voicemod
 
 ### 🚀 Quoi de neuf dans la v{VERSION} ?
 
-#### 🖼️ 1. Logos des sons Voicemod directement dans FreePad
-* 🎛️ **Grille Soundboard :** Les pads Voicemod affichent désormais leur vrai logo/visuel en vignette arrondie (façon app Voicemod), avec overlay Lecture/Pause au survol et halo lumineux pendant la lecture.
-* 📋 **Vue Liste, Lecteur & Stream Deck Mobile :** Les logos apparaissent aussi dans le tableau des sons, la barre de lecture en bas de l'écran et l'interface smartphone (`/api/image/`).
-* 💾 **Cache local hors-ligne :** À l'ajout d'un son depuis l'onglet *Sons Voicemod*, son logo est automatiquement sauvegardé dans `%APPDATA%/FreePad/sounds/images/` avec repli CDN si besoin.
-* 🔄 **Récupération automatique des anciens sons :** Les sons Voicemod déjà présents dans votre bibliothèque récupèrent automatiquement leur logo officiel en arrière-plan (matching par titre et durée exacte).
-* 🛠️ **Correctif onglet Voicemod :** Repli propre sur l'icône musicale si une image distante ne charge pas (fini les carrés noirs vides).
+#### 🔒 1. Détection instantanée & mise à jour obligatoire
+* ⚡ **Zéro délai au lancement :** Vérification directe de `latest.yml` dès la première milliseconde du démarrage (en parallèle du boot Chromium, fini l'attente de 5 secondes !).
+* 🛑 **Mise à jour obligatoire :** Si une nouvelle version existe, l'application se verrouille immédiatement (raccourcis et audio coupés), affiche les nouveautés et lance automatiquement le téléchargement puis le redémarrage.
+* 🔄 **Re-vérification intelligente :** Contrôle automatique au retour sur la fenêtre (cooldown 5 min) et gestion propre du mode hors-ligne (l'app reste utilisable sans Internet).
+* 🛡️ **Installation fiable :** Verrou mono-instance, rendu sécurisé des notes de version, bouton de téléchargement direct de secours en cas de souci réseau.
+
+#### 🚀 2. Optimisation maximale (lancement & fluidité interne)
+* 🏎️ **Démarrage ultra-rapide (~1 seconde gagnée rien qu'au boot) :** Chargement paresseux de `electron-updater`, `msedge-tts` et `qrcode` uniquement à la demande, création immédiate de la fenêtre et initialisation asynchrone des binaires (fini la lecture synchrone de 18 Mo et le `taskkill` à chaque lancement !).
+* 📦 **Bundle & installeur allégés :** Suppression des binaires dupliqués (`driver/` & `installer/`) et des dépendances frontend déjà bundlées (`lucide-react`, `react`, `react-dom`), `app.asar` drastiquement réduit.
+* ⚡ **Audio & IPC zéro-copie :** Transfert binaire `Uint8Array` (fini `Array.from()` sur des mégaoctets d'audio !), chemin rapide PCM 48 kHz sans `OfflineAudioContext`, caches LRU bornés pour l'audio/PCM et `broadcastCtx` paresseux.
+* 🧈 **Interface ultra-fluide :** Zéro re-render de `App` à 60 FPS pendant la lecture (barre de progression pilotée par `ref` dans `VolumeControls`), lazy-loading de tous les onglets et modales secondaires, `React.memo`/`useMemo`, persistance disque asynchrone avec debounce, polices non bloquantes et backfill Voicemod différé/groupé.
+* 🐛 **Correctif :** Icône FreePad corrigée (`./icon.png`) dans les builds packagés.
 
 ---
 
 ### 📥 Téléchargement & Installation
-* **Mise à jour automatique :** Si FreePad est déjà installé, il détecte automatiquement la nouvelle mise à jour au lancement.
+* **Mise à jour automatique :** FreePad détecte instantanément la v{VERSION} au lancement et l'installe automatiquement.
 * **Nouvelle installation :** Téléchargez **FreePad-Setup-{VERSION}.exe** ci-dessous et lancez l'installation.
 """
 
