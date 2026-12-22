@@ -1,6 +1,6 @@
 # Privacy Policy — FreePad
 
-**FreePad** is a free and open-source desktop software designed and maintained by zioti (*Fait par zioti*).
+**FreePad** is a free desktop software (proprietary, all rights reserved) designed and maintained by zioti (*Fait par zioti*).
 
 ### Data Collection
 FreePad respects your privacy:

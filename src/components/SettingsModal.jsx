@@ -626,7 +626,7 @@ export default function SettingsModal({
                 </span>
               </div>
               <p className="text-[10px] text-slate-400">
-                Fait par <strong className="text-cyan-400">zioti</strong> — Logiciel libre &amp; open-source
+                Fait par <strong className="text-cyan-400">zioti</strong> — Logiciel gratuit · Tous droits réservés
               </p>
             </div>
           </div>

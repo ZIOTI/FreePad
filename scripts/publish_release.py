@@ -38,27 +38,19 @@ if not TOKEN:
     print("ERROR: GitHub token not found. Please set GITHUB_TOKEN or authenticate git.")
     sys.exit(1)
 
-RELEASE_NAME = f"FreePad {TAG} — Mise à jour obligatoire instantanée & Turbo Performances"
-BODY = f"""# ⚡ FreePad {TAG} — Mise à jour obligatoire instantanée & Turbo Performances
+RELEASE_NAME = f"FreePad {TAG} — Licence propriétaire (Tous droits réservés)"
+BODY = f"""# 🔒 FreePad {TAG} — Licence propriétaire (Tous droits réservés)
 
-**Fait par zioti** — Le soundboard moderne, libre et open-source pour Windows avec injection micro native (100% sans câble virtuel).
+**Fait par zioti** — Le soundboard moderne et gratuit pour Windows avec injection micro native (100% sans câble virtuel).
 
 ---
 
-### 🚀 Quoi de neuf dans la v{VERSION} ?
+### 📝 Quoi de neuf dans la v{VERSION} ?
 
-#### 🔒 1. Détection instantanée & mise à jour obligatoire
-* ⚡ **Zéro délai au lancement :** Vérification directe de `latest.yml` dès la première milliseconde du démarrage (en parallèle du boot Chromium, fini l'attente de 5 secondes !).
-* 🛑 **Mise à jour obligatoire :** Si une nouvelle version existe, l'application se verrouille immédiatement (raccourcis et audio coupés), affiche les nouveautés et lance automatiquement le téléchargement puis le redémarrage.
-* 🔄 **Re-vérification intelligente :** Contrôle automatique au retour sur la fenêtre (cooldown 5 min) et gestion propre du mode hors-ligne (l'app reste utilisable sans Internet).
-* 🛡️ **Installation fiable :** Verrou mono-instance, rendu sécurisé des notes de version, bouton de téléchargement direct de secours en cas de souci réseau.
-
-#### 🚀 2. Optimisation maximale (lancement & fluidité interne)
-* 🏎️ **Démarrage ultra-rapide (~1 seconde gagnée rien qu'au boot) :** Chargement paresseux de `electron-updater`, `msedge-tts` et `qrcode` uniquement à la demande, création immédiate de la fenêtre et initialisation asynchrone des binaires (fini la lecture synchrone de 18 Mo et le `taskkill` à chaque lancement !).
-* 📦 **Bundle & installeur allégés :** Suppression des binaires dupliqués (`driver/` & `installer/`) et des dépendances frontend déjà bundlées (`lucide-react`, `react`, `react-dom`), `app.asar` drastiquement réduit.
-* ⚡ **Audio & IPC zéro-copie :** Transfert binaire `Uint8Array` (fini `Array.from()` sur des mégaoctets d'audio !), chemin rapide PCM 48 kHz sans `OfflineAudioContext`, caches LRU bornés pour l'audio/PCM et `broadcastCtx` paresseux.
-* 🧈 **Interface ultra-fluide :** Zéro re-render de `App` à 60 FPS pendant la lecture (barre de progression pilotée par `ref` dans `VolumeControls`), lazy-loading de tous les onglets et modales secondaires, `React.memo`/`useMemo`, persistance disque asynchrone avec debounce, polices non bloquantes et backfill Voicemod différé/groupé.
-* 🐛 **Correctif :** Icône FreePad corrigée (`./icon.png`) dans les builds packagés.
+#### 🛡️ Changement de licence
+* **Tous droits réservés (`UNLICENSED`) :** À compter de la **v{VERSION}**, FreePad passe sous licence propriétaire afin de protéger le projet contre les clones et redistributions non autorisés.
+* **Mise à jour de la documentation et de l'interface :** Les mentions « libre / open-source » ont été retirées de `LICENSE`, `package.json`, `README.md`, `PRIVACY.md` et de la fenêtre Paramètres.
+* **Remarque :** FreePad reste **100% gratuit** pour un usage personnel via les releases officielles. Les versions publiées avant la v{VERSION} sous licence MIT restent soumises à leurs conditions d'origine.
 
 ---
 

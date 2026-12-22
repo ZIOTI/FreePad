@@ -1,21 +1,52 @@
-MIT License
+Proprietary License — All Rights Reserved
 
-Copyright (c) 2026 zioti (Fait par zioti)
+Copyright (c) 2026 zioti (Fait par zioti). All rights reserved.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+This software and its associated source code, assets, documentation, and
+binaries (the "Software") are the exclusive intellectual property of zioti.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+Unauthorized copying, cloning, modification, distribution, publication,
+sublicensing, reverse engineering (except as permitted by applicable law),
+rental, or commercial or non-commercial redistribution of the Software, in
+whole or in part, via any medium, is strictly prohibited without the prior
+express written permission of the copyright holder.
+
+Downloading or installing an official release of the Software grants only a
+limited, non-exclusive, non-transferable, revocable license to install and
+use the Software personally and free of charge, as provided by the author.
+
+Note on prior versions: Any version of the Software released prior to v1.6.1
+under the MIT License remains subject to the license terms under which it was
+originally distributed.
+
+Note on third-party components: Third-party libraries, tools, and binaries
+bundled with or used by the Software (including components in `driver/` and
+npm dependencies) remain the property of their respective authors and are
+governed by their own respective licenses.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+AUTHOR OR COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---
+
+Licence Propriétaire — Tous droits réservés
+
+Copyright (c) 2026 zioti (Fait par zioti). Tous droits réservés.
+
+Toute copie, clonage, modification, redistribution, publication, sous-licence
+ou vente de ce logiciel (code source, ressources, documentation ou binaires),
+en tout ou en partie, est strictement interdite sans l'autorisation écrite
+préalable de l'auteur.
+
+Le téléchargement d'une version officielle accorde uniquement un droit
+d'utilisation personnel et gratuit du logiciel, non exclusif, non cessible
+et révocable.
+
+Les versions publiées avant la v1.6.1 sous licence MIT restent soumises à
+leurs conditions d'origine. Les composants tiers restent régis par leurs
+propres licences respectives.

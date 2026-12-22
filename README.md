@@ -1,6 +1,6 @@
-# 🎛️ FreePad — Soundboard Moderne, Libre & Gratuite
+# 🎛️ FreePad — Soundboard Moderne & Gratuite
 
-**FreePad** est une alternative moderne, open-source et gratuite à Soundpad, conçue avec une interface soignée en mode sombre néon, un moteur audio ultra-faible latence et une compatibilité directe avec les fichiers Soundpad (`.spl`).
+**FreePad** est une alternative moderne et gratuite à Soundpad (logiciel propriétaire — tous droits réservés), conçue avec une interface soignée en mode sombre néon, un moteur audio ultra-faible latence et une compatibilité directe avec les fichiers Soundpad (`.spl`).
 
 ---
 
@@ -53,8 +53,10 @@ npm run dev
 Les versions exécutables officielles pour Windows (`FreePad Setup.exe`) sont téléchargeables sur la page des Releases :
 👉 **[Télécharger la dernière version de FreePad (GitHub Releases)](https://github.com/ZIOTI/FreePad/releases)**
 
-### 🛡️ Sécurité & Signature
-Free code signing provided by the [SignPath Foundation](https://signpath.org) and [SignPath.io](https://about.signpath.io). Les binaires officiels sont signés afin de garantir l'authenticité et l'intégrité du logiciel.
+### 🛡️ Sécurité & Licence
+Téléchargez uniquement les binaires officiels depuis la page [GitHub Releases](https://github.com/ZIOTI/FreePad/releases) de ce dépôt.
+
+**Licence :** Tous droits réservés (voir [LICENSE](./LICENSE)). Toute copie, modification, clonage ou redistribution non autorisée de FreePad est strictement interdite à compter de la **v1.6.1**. *(Les versions antérieures publiées sous licence MIT restent soumises à leurs conditions d'origine.)*
 
 ---
 
