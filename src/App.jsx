@@ -20,10 +20,12 @@ import {
   SquarePlay,
   Mic,
   MicOff,
-  RefreshCw
+  RefreshCw,
+  Bot
 } from 'lucide-react';
 import soundEngine from './audio/SoundEngine';
 import audioClipRecorder from './audio/AudioClipRecorder';
+import aiCallEngine from './audio/AiCallEngine';
 import VolumeControls from './components/VolumeControls';
 import SoundPadGrid from './components/SoundPadGrid';
 import SoundListTable from './components/SoundListTable';
@@ -49,6 +51,7 @@ const SettingsModal = lazy(() => import('./components/SettingsModal'));
 const MyInstantsTab = lazy(() => import('./components/MyInstantsTab'));
 const VoicemodTab = lazy(() => import('./components/VoicemodTab'));
 const AiVoiceStudioPanel = lazy(() => import('./components/AiVoiceStudioPanel'));
+const AiCallPanel = lazy(() => import('./components/AiCallPanel'));
 const RemoteControlModal = lazy(() => import('./components/RemoteControlModal'));
 const MediaImportModal = lazy(() => import('./components/MediaImportModal'));
 const AudioTrimmerModal = lazy(() => import('./components/AudioTrimmerModal'));
@@ -107,7 +110,13 @@ export default function App() {
 
   const [activeCategory, setActiveCategory] = useState('Tous les sons');
   const [searchQuery, setSearchQuery] = useState('');
-  const [viewMode, setViewMode] = useState('grid'); // 'grid' | 'table' | 'myinstants' | 'voicemod' | 'tts'
+  const [viewMode, setViewMode] = useState('grid'); // 'grid' | 'table' | 'myinstants' | 'voicemod' | 'tts' | 'aicall'
+  const [aiCallNavState, setAiCallNavState] = useState(() => ({
+    isActive: aiCallEngine.isActive,
+    status: aiCallEngine.status,
+    isPaused: aiCallEngine.isPaused,
+    pauseRemainingSec: aiCallEngine.pauseRemainingSec
+  }));
 
   // Audio Playback state (live currentTime/duration live inside VolumeControls to avoid 60 FPS App re-renders)
   const [currentPlayingId, setCurrentPlayingId] = useState(null);
@@ -788,6 +797,61 @@ export default function App() {
     }
   }, [clipDuration, replaySource, selectedMicInput]);
 
+  // AI Call live status indicator (nav badge) & global hotkey (F9)
+  useEffect(() => {
+    const unsub = aiCallEngine.subscribe((s) => {
+      setAiCallNavState((prev) => {
+        if (
+          prev.isActive === s.isActive &&
+          prev.status === s.status &&
+          prev.isPaused === s.isPaused &&
+          prev.pauseRemainingSec === s.pauseRemainingSec
+        ) {
+          return prev;
+        }
+        return {
+          isActive: s.isActive,
+          status: s.status,
+          isPaused: s.isPaused,
+          pauseRemainingSec: s.pauseRemainingSec
+        };
+      });
+    });
+
+    const savedHotkey = aiCallEngine.config?.hotkey;
+    if (savedHotkey && savedHotkey !== 'F9' && window.electronAPI?.setAiCallHotkey) {
+      window.electronAPI.setAiCallHotkey({ hotkey: savedHotkey }).catch(() => {});
+    }
+
+    let cleanupHotkey = null;
+    if (window.electronAPI?.onTriggerAiCallToggle) {
+      cleanupHotkey = window.electronAPI.onTriggerAiCallToggle(() => {
+        if (isUpdateLockedRef.current) return;
+        if (!aiCallEngine.isActive) {
+          aiCallEngine.start().then((ok) => {
+            if (!ok) {
+              setViewMode('aicall');
+              showToast(aiCallEngine.error || "Configure l'IA en appel avant de démarrer", 'error');
+            } else {
+              showToast('IA en appel activée !', 'success');
+            }
+          });
+        } else if (aiCallEngine.isPaused) {
+          aiCallEngine.resume();
+          showToast('IA en appel reprise', 'success');
+        } else {
+          aiCallEngine.pause(null);
+          showToast('IA en appel en pause', 'info');
+        }
+      });
+    }
+
+    return () => {
+      unsub();
+      if (cleanupHotkey) cleanupHotkey();
+    };
+  }, []);
+
   // Sync sounds & categories with Stream Deck Mobile (debounced)
   useEffect(() => {
     if (!isDiskLoaded || !window.electronAPI?.syncRemoteSounds) return;
@@ -1425,6 +1489,24 @@ export default function App() {
             <Sparkles className="w-3.5 h-3.5 text-pink-400" />
             <span className="hidden md:inline">Studio Voix IA</span>
           </button>
+
+          <button
+            onClick={() => setViewMode('aicall')}
+            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-semibold transition-all cursor-pointer relative ${
+              viewMode === 'aicall'
+                ? 'bg-gradient-to-r from-emerald-600 to-cyan-600 text-white shadow-xs'
+                : aiCallNavState.isActive
+                  ? 'bg-emerald-500/10 border border-emerald-500/30 text-emerald-300'
+                  : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.04]'
+            }`}
+            title="Ajouter une IA en direct dans ton appel vocal (écoute continue micro + Discord)"
+          >
+            <Bot className={`w-3.5 h-3.5 ${aiCallNavState.isActive ? (aiCallNavState.isPaused ? 'text-amber-300' : 'text-emerald-300') : 'text-emerald-400'}`} />
+            <span className="hidden md:inline">IA Appel</span>
+            {aiCallNavState.isActive && (
+              <span className={`w-2 h-2 rounded-full ${aiCallNavState.isPaused ? 'bg-amber-400' : 'bg-emerald-400 animate-pulse'}`} />
+            )}
+          </button>
         </nav>
 
         {/* Right: Studio Actions & Tools */}
@@ -1773,6 +1855,13 @@ export default function App() {
           <Suspense fallback={<TabLoadingFallback />}>
             <AiVoiceStudioPanel
               onAddToSoundboard={handleAddTtsSound}
+            />
+          </Suspense>
+        ) : viewMode === 'aicall' ? (
+          <Suspense fallback={<TabLoadingFallback />}>
+            <AiCallPanel
+              audioInputDevices={audioInputDevices}
+              onNotify={showToast}
             />
           </Suspense>
         ) : viewMode === 'grid' ? (

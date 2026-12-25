@@ -38,8 +38,8 @@ if not TOKEN:
     print("ERROR: GitHub token not found. Please set GITHUB_TOKEN or authenticate git.")
     sys.exit(1)
 
-RELEASE_NAME = f"FreePad {TAG} — Licence propriétaire (Tous droits réservés)"
-BODY = f"""# 🔒 FreePad {TAG} — Licence propriétaire (Tous droits réservés)
+RELEASE_NAME = f"FreePad {TAG} — IA en Appel multi-API (Écoute continue + ElevenLabs)"
+BODY = f"""# 🤖 FreePad {TAG} — IA en Appel multi-API
 
 **Fait par zioti** — Le soundboard moderne et gratuit pour Windows avec injection micro native (100% sans câble virtuel).
 
@@ -47,10 +47,17 @@ BODY = f"""# 🔒 FreePad {TAG} — Licence propriétaire (Tous droits réservé
 
 ### 📝 Quoi de neuf dans la v{VERSION} ?
 
-#### 🛡️ Changement de licence
-* **Tous droits réservés (`UNLICENSED`) :** À compter de la **v{VERSION}**, FreePad passe sous licence propriétaire afin de protéger le projet contre les clones et redistributions non autorisés.
-* **Mise à jour de la documentation et de l'interface :** Les mentions « libre / open-source » ont été retirées de `LICENSE`, `package.json`, `README.md`, `PRIVACY.md` et de la fenêtre Paramètres.
-* **Remarque :** FreePad reste **100% gratuit** pour un usage personnel via les releases officielles. Les versions publiées avant la v{VERSION} sous licence MIT restent soumises à leurs conditions d'origine.
+#### 🎙️ Nouvel onglet « IA Appel » (BYOK — chaque utilisateur branche sa propre clé API)
+* **Multi-IA universel :** Connectez **Google Gemini**, **OpenAI (GPT)**, **Anthropic Claude**, **xAI Grok**, **Groq**, **OpenRouter** ou tout endpoint compatible OpenAI (ex. **Ollama** en local).
+* **Écoute continue de tout le monde :** Capte à la fois **les autres dans l'appel (Discord / audio PC via WASAPI loopback)** et **votre propre micro**, avec interrupteurs indépendants, vumètres en direct et détection vocale (VAD) réglable.
+* **Anti-écho automatique :** Coupe automatiquement l'écoute pendant que l'IA réfléchit ou parle (+ cooldown) pour éviter toute boucle.
+* **Voix réalistes (Microsoft Neural HD + ElevenLabs Pro) :** Voix neurales gratuites (Remy, Henri, Denise, Vivienne, Antoine, etc.) et **ElevenLabs** intégré avec **Flash v2.5** par défaut (latence minimale & coût divisé par 2) et clé API partagée avec le Studio Voix IA.
+* **Transcription rapide & ultra-économe :**
+  * **Gemini Audio Direct** : aucune 2e clé STT requise (1 seul appel API).
+  * Support **Groq Whisper Turbo**, **OpenAI Whisper** (réutilise la clé GPT), **Deepgram Nova-3** et endpoint STT perso.
+* **Réponses courtes & faible conso de tokens :** Prompt système compact, `max_tokens` plafonné (70 par défaut), mémoire glissante configurable, filtre optionnel par mot-clé, nettoyage automatique du markdown/emojis et compteur de tokens / coût estimé en direct.
+* **Contrôle instantané en appel :** Boutons **Pause / Reprendre**, pauses temporaires automatiques (**10s / 30s / 1m**), bouton **Couper** pour interrompre l'IA en pleine phrase et raccourci global (**`F9`** par défaut, personnalisable).
+* **Exécution en arrière-plan :** L'IA reste active même lorsque vous changez d'onglet vers le Soundboard.
 
 ---
 

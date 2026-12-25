@@ -1510,6 +1510,695 @@ ipcMain.handle('elevenlabs-generate-tts', async (event, { apiKey, voiceId, text,
 });
 
 // ==========================================
+// 3B. IA EN APPEL (BYOK Multi-LLM, STT & Low-Latency Ephemeral TTS)
+// ==========================================
+const aiCallControllers = new Map();
+
+const OPENAI_COMPAT_ENDPOINTS = {
+  openai: 'https://api.openai.com/v1/chat/completions',
+  grok: 'https://api.x.ai/v1/chat/completions',
+  groq: 'https://api.groq.com/openai/v1/chat/completions',
+  openrouter: 'https://openrouter.ai/api/v1/chat/completions'
+};
+
+const WHISPER_SILENCE_PATTERNS = [
+  /^[\s.,!?…\-–—()\[\]"'«»]*$/,
+  /sous[- ]?titres?\s+(r[ée]alis[ée]s?|faits?|par|de)/i,
+  /amara\.org/i,
+  /merci\s+d['’]avoir\s+regard[ée]/i,
+  /abonne[zr]?[- ]?vous/i,
+  /all rights reserved/i,
+  /^thanks?\s+for\s+watching[.!]*$/i,
+  /^\s*(you|bye|mbc|www\..*)\s*[.!]*$/i,
+  /^(euh+|hm+|hmm+|ah+|oh+)\s*[.!?…]*$/i
+];
+
+function isLikelySilenceHallucination(text) {
+  const clean = String(text || '').trim();
+  if (clean.length < 2) return true;
+  return WHISPER_SILENCE_PATTERNS.some((re) => re.test(clean));
+}
+
+function sanitizeSpokenReply(text) {
+  if (!text) return '';
+  return String(text)
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/\*[^*\n]{1,40}\*/g, ' ')
+    .replace(/[_~`#>*]+/g, '')
+    .replace(/^\s*[-•]\s+/gm, '')
+    .replace(/[\p{Extended_Pictographic}\uFE0F]/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseGeminiDirectJson(rawText) {
+  const cleaned = String(rawText || '').trim();
+  const unfenced = cleaned.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  const tryParse = (candidate) => {
+    try {
+      const obj = JSON.parse(candidate);
+      if (obj && typeof obj === 'object') return obj;
+    } catch {}
+    return null;
+  };
+
+  let parsed = tryParse(unfenced);
+  if (!parsed) {
+    const start = unfenced.indexOf('{');
+    const end = unfenced.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      parsed = tryParse(unfenced.slice(start, end + 1));
+    }
+  }
+  if (parsed) {
+    if (parsed.skip === true || parsed.s === true) {
+      return { skip: true, heard: '', reply: '' };
+    }
+    const heard = String(parsed.heard ?? parsed.u ?? '').trim();
+    const reply = String(parsed.reply ?? parsed.r ?? '').trim();
+    if (!reply) return { skip: true, heard, reply: '' };
+    return { skip: false, heard, reply };
+  }
+  return { skip: false, heard: '', reply: unfenced };
+}
+
+function createAbortHandle(requestId, timeoutMs = 20000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    try { controller.abort(new Error('Délai dépassé')); } catch {}
+  }, timeoutMs);
+  if (requestId) aiCallControllers.set(requestId, controller);
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      if (requestId && aiCallControllers.get(requestId) === controller) {
+        aiCallControllers.delete(requestId);
+      }
+    }
+  };
+}
+
+function extractApiErrorMessage(errData, rawText, status) {
+  if (errData) {
+    if (typeof errData.error === 'string') return errData.error;
+    if (errData.error?.message) return errData.error.message;
+    if (errData.detail?.message) return errData.detail.message;
+    if (typeof errData.detail === 'string') return errData.detail;
+    if (errData.message) return errData.message;
+  }
+  const snippet = String(rawText || '').trim().slice(0, 180);
+  return snippet || `HTTP ${status}`;
+}
+
+async function callGeminiChat({ apiKey, model, systemPrompt, messages, maxTokens, temperature, audioWavBytes, wakeMode, wakeWords, signal }) {
+  const cleanModel = (model || 'gemini-2.5-flash').replace(/^models\//, '').trim();
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+  const contents = [];
+  for (const msg of (messages || [])) {
+    if (!msg?.content) continue;
+    contents.push({
+      role: msg.role === 'assistant' ? 'model' : 'user',
+      parts: [{ text: String(msg.content) }]
+    });
+  }
+
+  let effectiveSystem = systemPrompt || '';
+  if (audioWavBytes && audioWavBytes.length > 0) {
+    const base64Audio = audioWavBytes.toString('base64');
+    const audioPromptParts = [];
+    if (wakeMode === 'wakeword' && Array.isArray(wakeWords) && wakeWords.length > 0) {
+      audioPromptParts.push(
+        `Écoute cet extrait audio d'un appel. Réponds UNIQUEMENT si l'un de ces mots-clés est prononcé: ${wakeWords.join(', ')}. ` +
+        `Sinon renvoie {"skip":true}. `
+      );
+    } else {
+      audioPromptParts.push(
+        `Écoute cet extrait audio d'un appel vocal. S'il n'y a que du silence, du bruit, un rire seul ou rien d'intelligible, renvoie {"skip":true}. `
+      );
+    }
+    audioPromptParts.push(
+      `Sinon renvoie strictement un JSON compact: {"u":"ce qui a été dit (court)","r":"ta réponse orale courte"}.`
+    );
+    effectiveSystem = `${effectiveSystem}\n${audioPromptParts.join('')}`.trim();
+    contents.push({
+      role: 'user',
+      parts: [
+        { inlineData: { mimeType: 'audio/wav', data: base64Audio } },
+        { text: 'Réponds en JSON.' }
+      ]
+    });
+  }
+
+  const baseBody = {
+    contents,
+    generationConfig: {
+      temperature: Number.isFinite(temperature) ? temperature : 0.7,
+      maxOutputTokens: audioWavBytes && audioWavBytes.length > 0 ? Math.max(120, (maxTokens || 70) + 60) : (maxTokens || 70)
+    }
+  };
+  if (effectiveSystem) {
+    baseBody.systemInstruction = { parts: [{ text: effectiveSystem }] };
+  }
+  if (audioWavBytes && audioWavBytes.length > 0) {
+    baseBody.generationConfig.responseMimeType = 'application/json';
+  }
+
+  const execute = async (withZeroThinking) => {
+    const genCfg = { ...baseBody.generationConfig };
+    if (withZeroThinking && /gemini-2\.5/i.test(cleanModel)) {
+      genCfg.thinkingConfig = { thinkingBudget: 0 };
+    }
+    const body = { ...baseBody, generationConfig: genCfg };
+    return fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal
+    });
+  };
+
+  let resp = await execute(true);
+  if (!resp.ok && resp.status === 400) {
+    const errText = await resp.text().catch(() => '');
+    if (/thinking/i.test(errText)) {
+      resp = await execute(false);
+    } else {
+      let errJson = null;
+      try { errJson = JSON.parse(errText); } catch {}
+      throw new Error(extractApiErrorMessage(errJson, errText, resp.status));
+    }
+  }
+
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    let errJson = null;
+    try { errJson = JSON.parse(errText); } catch {}
+    throw new Error(extractApiErrorMessage(errJson, errText, resp.status));
+  }
+
+  const data = await resp.json();
+  const candidate = data?.candidates?.[0];
+  const rawParts = candidate?.content?.parts || [];
+  const rawText = rawParts
+    .filter((p) => !p.thought && typeof p.text === 'string')
+    .map((p) => p.text)
+    .join('')
+    .trim();
+
+  const usage = {
+    inputTokens: data?.usageMetadata?.promptTokenCount || 0,
+    outputTokens: (data?.usageMetadata?.candidatesTokenCount || 0) + (data?.usageMetadata?.thoughtsTokenCount || 0)
+  };
+
+  if (audioWavBytes && audioWavBytes.length > 0) {
+    const parsed = parseGeminiDirectJson(rawText);
+    return {
+      skip: parsed.skip,
+      heard: parsed.heard,
+      reply: parsed.skip ? '' : sanitizeSpokenReply(parsed.reply),
+      usage
+    };
+  }
+
+  return {
+    skip: false,
+    heard: '',
+    reply: sanitizeSpokenReply(rawText),
+    usage
+  };
+}
+
+async function callClaudeChat({ apiKey, model, systemPrompt, messages, maxTokens, temperature, signal }) {
+  const cleanMessages = (messages || [])
+    .filter((m) => m && m.content && (m.role === 'user' || m.role === 'assistant'))
+    .map((m) => ({ role: m.role, content: String(m.content) }));
+
+  if (cleanMessages.length === 0) {
+    throw new Error('Aucun message à envoyer');
+  }
+
+  const resp = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: {
+      'x-api-key': apiKey,
+      'anthropic-version': '2023-06-01',
+      'content-type': 'application/json'
+    },
+    body: JSON.stringify({
+      model: (model || 'claude-haiku-4-5').trim(),
+      system: systemPrompt || undefined,
+      messages: cleanMessages,
+      max_tokens: maxTokens || 70,
+      temperature: Number.isFinite(temperature) ? temperature : 0.7
+    }),
+    signal
+  });
+
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    let errJson = null;
+    try { errJson = JSON.parse(errText); } catch {}
+    throw new Error(extractApiErrorMessage(errJson, errText, resp.status));
+  }
+
+  const data = await resp.json();
+  const rawText = (data?.content || [])
+    .filter((b) => b.type === 'text')
+    .map((b) => b.text)
+    .join('')
+    .trim();
+
+  return {
+    skip: false,
+    heard: '',
+    reply: sanitizeSpokenReply(rawText),
+    usage: {
+      inputTokens: data?.usage?.input_tokens || 0,
+      outputTokens: data?.usage?.output_tokens || 0
+    }
+  };
+}
+
+async function callOpenAiCompatChat({ provider, apiKey, baseUrl, model, systemPrompt, messages, maxTokens, temperature, signal }) {
+  let endpoint = OPENAI_COMPAT_ENDPOINTS[provider];
+  if (!endpoint) {
+    const cleanBase = String(baseUrl || 'http://localhost:11434/v1').trim().replace(/\/+$/, '');
+    endpoint = cleanBase.endsWith('/chat/completions') ? cleanBase : `${cleanBase}/chat/completions`;
+  }
+
+  const headers = { 'Content-Type': 'application/json' };
+  if (apiKey && apiKey.trim()) {
+    headers['Authorization'] = `Bearer ${apiKey.trim()}`;
+  }
+  if (provider === 'openrouter') {
+    headers['HTTP-Referer'] = 'https://github.com/ZIOTI/FreePad';
+    headers['X-Title'] = 'FreePad AI Call';
+  }
+
+  const fullMessages = [];
+  if (systemPrompt && systemPrompt.trim()) {
+    fullMessages.push({ role: 'system', content: systemPrompt.trim() });
+  }
+  for (const m of (messages || [])) {
+    if (!m?.content) continue;
+    fullMessages.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content) });
+  }
+
+  const makePayload = (useMaxCompletionTokens = false) => {
+    const payload = {
+      model: String(model || '').trim(),
+      messages: fullMessages,
+      temperature: Number.isFinite(temperature) ? temperature : 0.7
+    };
+    if (useMaxCompletionTokens) {
+      payload.max_completion_tokens = maxTokens || 70;
+    } else {
+      payload.max_tokens = maxTokens || 70;
+    }
+    return payload;
+  };
+
+  let resp = await fetch(endpoint, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(makePayload(false)),
+    signal
+  });
+
+  if (!resp.ok && resp.status === 400) {
+    const errText = await resp.text().catch(() => '');
+    if (/max_completion_tokens/i.test(errText)) {
+      resp = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(makePayload(true)),
+        signal
+      });
+    } else {
+      let errJson = null;
+      try { errJson = JSON.parse(errText); } catch {}
+      throw new Error(extractApiErrorMessage(errJson, errText, resp.status));
+    }
+  }
+
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    let errJson = null;
+    try { errJson = JSON.parse(errText); } catch {}
+    throw new Error(extractApiErrorMessage(errJson, errText, resp.status));
+  }
+
+  const data = await resp.json();
+  const content = data?.choices?.[0]?.message?.content;
+  const rawText = Array.isArray(content)
+    ? content.map((c) => (typeof c === 'string' ? c : (c?.text || ''))).join('')
+    : String(content || '');
+
+  return {
+    skip: false,
+    heard: '',
+    reply: sanitizeSpokenReply(rawText),
+    usage: {
+      inputTokens: data?.usage?.prompt_tokens || 0,
+      outputTokens: data?.usage?.completion_tokens || 0
+    }
+  };
+}
+
+ipcMain.handle('ai-call-abort', async (event, { requestId } = {}) => {
+  try {
+    if (requestId) {
+      const ctrl = aiCallControllers.get(requestId);
+      if (ctrl) {
+        ctrl.abort(new Error('Annulé par l\'utilisateur'));
+        aiCallControllers.delete(requestId);
+      }
+    } else {
+      for (const [, ctrl] of aiCallControllers) {
+        try { ctrl.abort(new Error('Annulé par l\'utilisateur')); } catch {}
+      }
+      aiCallControllers.clear();
+    }
+    return { success: true };
+  } catch (e) {
+    return { success: false, error: e.message };
+  }
+});
+
+ipcMain.handle('ai-call-chat', async (event, payload = {}) => {
+  const {
+    requestId,
+    provider = 'gemini',
+    apiKey = '',
+    baseUrl = '',
+    model = '',
+    systemPrompt = '',
+    messages = [],
+    maxTokens = 70,
+    temperature = 0.7,
+    audioBytes = null,
+    wakeMode = 'continuous',
+    wakeWords = []
+  } = payload;
+
+  const startedAt = Date.now();
+  const abort = createAbortHandle(requestId, 20000);
+  try {
+    const cleanKey = String(apiKey || '').trim();
+    if (provider !== 'custom' && !cleanKey) {
+      throw new Error(`Clé API manquante pour ${provider}`);
+    }
+    const audioWavBytes = audioBytes ? toBuffer(audioBytes) : null;
+    let res;
+    if (provider === 'gemini') {
+      res = await callGeminiChat({
+        apiKey: cleanKey,
+        model,
+        systemPrompt,
+        messages,
+        maxTokens: Math.max(20, Math.min(400, Number(maxTokens) || 70)),
+        temperature: Number(temperature),
+        audioWavBytes,
+        wakeMode,
+        wakeWords,
+        signal: abort.signal
+      });
+    } else if (provider === 'claude') {
+      res = await callClaudeChat({
+        apiKey: cleanKey,
+        model,
+        systemPrompt,
+        messages,
+        maxTokens: Math.max(20, Math.min(400, Number(maxTokens) || 70)),
+        temperature: Number(temperature),
+        signal: abort.signal
+      });
+    } else {
+      res = await callOpenAiCompatChat({
+        provider,
+        apiKey: cleanKey,
+        baseUrl,
+        model,
+        systemPrompt,
+        messages,
+        maxTokens: Math.max(20, Math.min(400, Number(maxTokens) || 70)),
+        temperature: Number(temperature),
+        signal: abort.signal
+      });
+    }
+
+    return {
+      success: true,
+      skip: !!res.skip,
+      heard: res.heard || '',
+      reply: res.reply || '',
+      usage: res.usage || { inputTokens: 0, outputTokens: 0 },
+      latencyMs: Date.now() - startedAt
+    };
+  } catch (err) {
+    const isAbort = err?.name === 'AbortError' || abort.signal.aborted;
+    return {
+      success: false,
+      aborted: isAbort,
+      error: isAbort ? 'Requête annulée' : (err?.message || 'Erreur API IA'),
+      latencyMs: Date.now() - startedAt
+    };
+  } finally {
+    abort.cleanup();
+  }
+});
+
+ipcMain.handle('ai-call-transcribe', async (event, payload = {}) => {
+  const {
+    requestId,
+    sttProvider = 'groq',
+    apiKey = '',
+    baseUrl = '',
+    model = '',
+    language = 'fr',
+    audioBytes = null
+  } = payload;
+
+  const startedAt = Date.now();
+  const abort = createAbortHandle(requestId, 18000);
+  try {
+    const wavBuf = toBuffer(audioBytes);
+    if (!wavBuf || wavBuf.byteLength < 1000) {
+      return { success: true, text: '', skip: true, latencyMs: Date.now() - startedAt };
+    }
+    const cleanKey = String(apiKey || '').trim();
+    if (sttProvider !== 'custom' && !cleanKey) {
+      throw new Error(`Clé API STT manquante pour ${sttProvider}`);
+    }
+
+    let text = '';
+    if (sttProvider === 'deepgram') {
+      const dgModel = (model || 'nova-3').trim();
+      const url = `https://api.deepgram.com/v1/listen?model=${encodeURIComponent(dgModel)}&language=${encodeURIComponent(language || 'fr')}&smart_format=true&punctuate=true`;
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Token ${cleanKey}`,
+          'Content-Type': 'audio/wav'
+        },
+        body: wavBuf,
+        signal: abort.signal
+      });
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => '');
+        let errJson = null;
+        try { errJson = JSON.parse(errText); } catch {}
+        throw new Error(extractApiErrorMessage(errJson, errText, resp.status));
+      }
+      const data = await resp.json();
+      text = data?.results?.channels?.[0]?.alternatives?.[0]?.transcript || '';
+    } else {
+      let endpoint = 'https://api.groq.com/openai/v1/audio/transcriptions';
+      let sttModel = 'whisper-large-v3-turbo';
+      if (sttProvider === 'openai') {
+        endpoint = 'https://api.openai.com/v1/audio/transcriptions';
+        sttModel = 'whisper-1';
+      } else if (sttProvider === 'custom') {
+        const cleanBase = String(baseUrl || '').trim().replace(/\/+$/, '');
+        if (!cleanBase) throw new Error('URL STT personnalisée manquante');
+        endpoint = cleanBase.endsWith('/audio/transcriptions') ? cleanBase : `${cleanBase}/audio/transcriptions`;
+        sttModel = 'whisper-1';
+      }
+      if (model && model.trim()) sttModel = model.trim();
+
+      const form = new FormData();
+      form.append('file', new Blob([wavBuf], { type: 'audio/wav' }), 'speech.wav');
+      form.append('model', sttModel);
+      if (language) form.append('language', language);
+      form.append('response_format', 'json');
+
+      const headers = {};
+      if (cleanKey) headers['Authorization'] = `Bearer ${cleanKey}`;
+
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: form,
+        signal: abort.signal
+      });
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => '');
+        let errJson = null;
+        try { errJson = JSON.parse(errText); } catch {}
+        throw new Error(extractApiErrorMessage(errJson, errText, resp.status));
+      }
+      const data = await resp.json();
+      text = data?.text || '';
+    }
+
+    const cleanText = String(text || '').trim();
+    const skip = isLikelySilenceHallucination(cleanText);
+    return {
+      success: true,
+      text: skip ? '' : cleanText,
+      skip,
+      latencyMs: Date.now() - startedAt
+    };
+  } catch (err) {
+    const isAbort = err?.name === 'AbortError' || abort.signal.aborted;
+    return {
+      success: false,
+      aborted: isAbort,
+      error: isAbort ? 'Transcription annulée' : (err?.message || 'Erreur STT'),
+      latencyMs: Date.now() - startedAt
+    };
+  } finally {
+    abort.cleanup();
+  }
+});
+
+ipcMain.handle('ai-call-tts', async (event, payload = {}) => {
+  const {
+    requestId,
+    engine = 'neural',
+    text = '',
+    voice = 'fr-FR-RemyMultilingualNeural',
+    apiKey = '',
+    elevenModelId = 'eleven_flash_v2_5',
+    stability = 0.5,
+    similarityBoost = 0.75
+  } = payload;
+
+  const startedAt = Date.now();
+  const cleanText = sanitizeSpokenReply(text);
+  if (!cleanText) return { success: false, error: 'Texte vide' };
+
+  const abort = createAbortHandle(requestId, 18000);
+  let tempDir = null;
+  try {
+    // 1. ELEVENLABS PRO (Direct memory buffer, zero disk write, ultra-fast Flash v2.5)
+    if (engine === 'elevenlabs') {
+      const cleanKey = String(apiKey || '').trim();
+      if (!cleanKey) throw new Error('Clé API ElevenLabs manquante');
+      if (!voice) throw new Error('Sélectionnez une voix ElevenLabs');
+      const url = `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voice)}?optimize_streaming_latency=3`;
+      const resp = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'xi-api-key': cleanKey,
+          'Content-Type': 'application/json',
+          'Accept': 'audio/mpeg'
+        },
+        body: JSON.stringify({
+          text: cleanText,
+          model_id: elevenModelId || 'eleven_flash_v2_5',
+          voice_settings: {
+            stability: Number.isFinite(Number(stability)) ? Number(stability) : 0.5,
+            similarity_boost: Number.isFinite(Number(similarityBoost)) ? Number(similarityBoost) : 0.75
+          }
+        }),
+        signal: abort.signal
+      });
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => '');
+        let errJson = null;
+        try { errJson = JSON.parse(errText); } catch {}
+        throw new Error(extractApiErrorMessage(errJson, errText, resp.status));
+      }
+      const arr = await resp.arrayBuffer();
+      return {
+        success: true,
+        audioBytes: new Uint8Array(arr),
+        mimeType: 'audio/mpeg',
+        engine: 'elevenlabs',
+        chars: cleanText.length,
+        latencyMs: Date.now() - startedAt
+      };
+    }
+
+    // 2. MICROSOFT NEURAL HD (Free, realistic, ephemeral temp file immediately deleted)
+    const { MsEdgeTTS, OUTPUT_FORMAT } = getMsEdgeModule();
+    if (MsEdgeTTS) {
+      try {
+        const tts = new MsEdgeTTS();
+        await tts.setMetadata(voice || 'fr-FR-RemyMultilingualNeural', OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+        tempDir = path.join(app.getPath('temp'), `freepad_aicall_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+        await fsp.mkdir(tempDir, { recursive: true });
+        const res = await tts.toFile(tempDir, cleanText);
+        try { tts.close(); } catch {}
+        if (abort.signal.aborted) throw new Error('Synthèse annulée');
+        const buf = await fsp.readFile(res.audioFilePath);
+        return {
+          success: true,
+          audioBytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+          mimeType: 'audio/mpeg',
+          engine: 'neural',
+          chars: cleanText.length,
+          latencyMs: Date.now() - startedAt
+        };
+      } catch (neuralErr) {
+        if (abort.signal.aborted) throw neuralErr;
+        console.warn('[AI Call TTS] Edge Neural fallback:', neuralErr.message);
+      } finally {
+        if (tempDir) {
+          fsp.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+          tempDir = null;
+        }
+      }
+    }
+
+    // 3. Google fallback if Edge TTS temporarily fails
+    const snippet = cleanText.slice(0, 180);
+    const ttsUrl = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(snippet)}&tl=fr&client=tw-ob`;
+    const resp = await fetch(ttsUrl, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' },
+      signal: abort.signal
+    });
+    if (!resp.ok) throw new Error(`Google TTS HTTP ${resp.status}`);
+    const arr = await resp.arrayBuffer();
+    return {
+      success: true,
+      audioBytes: new Uint8Array(arr),
+      mimeType: 'audio/mpeg',
+      engine: 'google',
+      chars: snippet.length,
+      latencyMs: Date.now() - startedAt
+    };
+  } catch (err) {
+    const isAbort = err?.name === 'AbortError' || abort.signal.aborted;
+    return {
+      success: false,
+      aborted: isAbort,
+      error: isAbort ? 'Synthèse annulée' : (err?.message || 'Erreur synthèse vocale'),
+      latencyMs: Date.now() - startedAt
+    };
+  } finally {
+    if (tempDir) {
+      fsp.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    }
+    abort.cleanup();
+  }
+});
+
+// ==========================================
 // 3. MYINSTANTS FULL API SCRAPER (abdipr/myinstants-api)
 // ==========================================
 async function scrapeMyInstantsPage(url) {
@@ -1868,6 +2557,7 @@ ipcMain.handle('resolve-voicemod-image', async (event, { title, duration, source
 let currentReplayHotkey = 'F8';
 let currentRemixHotkey = 'F7';
 let currentVoiceChangerHotkey = 'F6';
+let currentAiCallHotkey = 'F9';
 
 function registerInstantReplayHotkey(key = 'F8') {
   try {
@@ -1932,13 +2622,46 @@ function registerVoiceChangerHotkey(key = 'F6') {
   }
 }
 
+function registerAiCallHotkey(key = 'F9') {
+  const toElectronKey = (k) => String(k || 'F9')
+    .replace(/Ctrl/g, 'CommandOrControl')
+    .replace(/Win/g, 'Super')
+    .replace(/ \+ /g, '+');
+  try {
+    if (currentAiCallHotkey) {
+      try { globalShortcut.unregister(toElectronKey(currentAiCallHotkey)); } catch (e) {}
+    }
+    const electronKey = toElectronKey(key);
+    const registered = globalShortcut.register(electronKey, () => {
+      if (isUpdateLocked()) return;
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('trigger-ai-call-toggle');
+      }
+    });
+    if (registered) {
+      currentAiCallHotkey = key;
+    }
+    return registered;
+  } catch (err) {
+    console.warn('Could not register AI call hotkey:', err.message);
+    return false;
+  }
+}
+
 function ensureGlobalHotkeysRegistered() {
   if (hotkeysRegistered || isUpdateLocked() || !app.isReady()) return;
   registerInstantReplayHotkey(currentReplayHotkey || 'F8');
   registerInstantRemixHotkey(currentRemixHotkey || 'F7');
   registerVoiceChangerHotkey(currentVoiceChangerHotkey || 'F6');
+  registerAiCallHotkey(currentAiCallHotkey || 'F9');
   hotkeysRegistered = true;
 }
+
+ipcMain.handle('set-ai-call-hotkey', (event, { hotkey }) => {
+  if (isUpdateLocked()) return { success: false, hotkey: currentAiCallHotkey };
+  const success = registerAiCallHotkey(hotkey);
+  return { success, hotkey: currentAiCallHotkey };
+});
 
 ipcMain.handle('set-replay-hotkey', (event, { hotkey }) => {
   if (isUpdateLocked()) return { success: false, hotkey: currentReplayHotkey };

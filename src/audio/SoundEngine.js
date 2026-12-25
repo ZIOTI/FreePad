@@ -66,8 +66,17 @@ class SoundEngine {
     this.onStateChange = null;
     this.onTimeUpdate = null;
     this.onEnded = null;
+    this._aiSpeechCancelCb = null;
 
     this.rafId = null;
+  }
+
+  _clearAiSpeechCallback(invoke = true) {
+    const cb = this._aiSpeechCancelCb;
+    this._aiSpeechCancelCb = null;
+    if (invoke && typeof cb === 'function') {
+      try { cb(); } catch {}
+    }
   }
 
   subscribeTime(listener) {
@@ -722,6 +731,7 @@ class SoundEngine {
     if (this.broadcastCtx && this.broadcastCtx.state === 'suspended') await this.broadcastCtx.resume();
 
     // Stop local playback nodes and previous APO pipe
+    this._clearAiSpeechCallback(true);
     this.currentSources.forEach(s => {
       try { s.stop(); } catch (e) {}
     });
@@ -823,6 +833,7 @@ class SoundEngine {
     if (this.ctx.state === 'suspended') await this.ctx.resume();
     if (this.broadcastCtx && this.broadcastCtx.state === 'suspended') await this.broadcastCtx.resume();
 
+    this._clearAiSpeechCallback(true);
     this.currentSources.forEach(s => {
       try { s.stop(); } catch (e) {}
     });
@@ -906,8 +917,135 @@ class SoundEngine {
     }
   }
 
+  async playAiSpeech(audioBytes, { volume = 1.0, monitorLocal = true, onFinish } = {}) {
+    const sessionId = ++this.playSessionId;
+    this._clearAiSpeechCallback(true);
+    let finished = false;
+    const finishOnce = () => {
+      if (finished) return;
+      finished = true;
+      if (this._aiSpeechCancelCb === finishOnce) {
+        this._aiSpeechCancelCb = null;
+      }
+      if (typeof onFinish === 'function') {
+        try { onFinish(); } catch {}
+      }
+    };
+    this._aiSpeechCancelCb = finishOnce;
+
+    try {
+      await this.init();
+      if (this.ctx.state === 'suspended') await this.ctx.resume();
+      if (this.broadcastCtx && this.broadcastCtx.state === 'suspended') await this.broadcastCtx.resume();
+
+      this.currentSources.forEach(s => {
+        try { s.stop(); } catch (e) {}
+      });
+      this.currentSources = [];
+      cancelAnimationFrame(this.rafId);
+      if (window.electronAPI && typeof window.electronAPI.stopApoPcm === 'function') {
+        window.electronAPI.stopApoPcm().catch(() => {});
+      }
+
+      if (sessionId !== this.playSessionId) {
+        finishOnce();
+        return false;
+      }
+
+      let rawBuf;
+      if (audioBytes instanceof ArrayBuffer) {
+        rawBuf = audioBytes.slice(0);
+      } else if (ArrayBuffer.isView(audioBytes)) {
+        rawBuf = audioBytes.buffer.slice(audioBytes.byteOffset, audioBytes.byteOffset + audioBytes.byteLength);
+      } else {
+        throw new Error('Format audio IA invalide');
+      }
+
+      const buffer = await this.ctx.decodeAudioData(rawBuf);
+      if (sessionId !== this.playSessionId) {
+        finishOnce();
+        return false;
+      }
+
+      const aiId = `ai-speech-${Date.now()}`;
+      this.duration = buffer.duration;
+      this.currentSoundId = aiId;
+      this.currentSources = [];
+      const vol = Math.max(0, Math.min(2.0, Number(volume) || 1.0));
+
+      if (this.isApoMode) {
+        this.duckMonitoringForSoundboard(true);
+      }
+
+      const localSource = this.ctx.createBufferSource();
+      localSource.buffer = buffer;
+      localSource.loop = false;
+
+      const localGain = this.ctx.createGain();
+      localGain.gain.setValueAtTime(monitorLocal ? vol : 0, this.ctx.currentTime);
+      localSource.connect(localGain);
+      localGain.connect(this.headphonesGain);
+
+      localSource.onended = () => {
+        if (sessionId === this.playSessionId && this.currentSources.includes(localSource)) {
+          this.isPlaying = false;
+          this.isPaused = false;
+          this.currentSoundId = null;
+          this.currentSources = [];
+          this.duckMonitoringForSoundboard(false);
+          cancelAnimationFrame(this.rafId);
+          if (this.onStateChange) this.onStateChange();
+          this._emitTimeUpdate(0, 0);
+        }
+        finishOnce();
+      };
+
+      localSource.start(0);
+      this.currentSources.push(localSource);
+
+      if (this.isApoMode) {
+        if (window.electronAPI && typeof window.electronAPI.playApoPcm === 'function') {
+          this.get48kMonoPcm(buffer, vol, this.loudnessBoost, 0, null).then((pcmArray) => {
+            if (sessionId === this.playSessionId && pcmArray && this.isPlaying && this.currentSoundId === aiId) {
+              window.electronAPI.playApoPcm({ pcmArray });
+            }
+          }).catch((err) => {
+            console.warn('Direct APO AI speech injection error:', err);
+          });
+        }
+      } else {
+        this.ensureBroadcastCtx();
+        if (this.broadcastCtx && this.broadcastGain) {
+          const broadcastSource = this.broadcastCtx.createBufferSource();
+          broadcastSource.buffer = buffer;
+          broadcastSource.loop = false;
+          const bGain = this.broadcastCtx.createGain();
+          bGain.gain.setValueAtTime(vol, this.broadcastCtx.currentTime);
+          broadcastSource.connect(bGain);
+          bGain.connect(this.broadcastGain);
+          broadcastSource.start(0);
+          this.currentSources.push(broadcastSource);
+        }
+      }
+
+      this.startTime = this.ctx.currentTime;
+      this.pauseOffset = 0;
+      this.isPlaying = true;
+      this.isPaused = false;
+      this.startProgressTracker();
+      if (this.onStateChange) this.onStateChange();
+      return true;
+    } catch (err) {
+      console.error('playAiSpeech error:', err);
+      this.duckMonitoringForSoundboard(false);
+      finishOnce();
+      return false;
+    }
+  }
+
   pause() {
     this.playSessionId++;
+    this._clearAiSpeechCallback(true);
     if (!this.isPlaying || this.isPaused) return;
 
     this.pauseOffset = this.ctx.currentTime - this.startTime;
@@ -935,6 +1073,7 @@ class SoundEngine {
 
   stop(notify = true) {
     this.playSessionId++;
+    this._clearAiSpeechCallback(true);
     this.currentSources.forEach(s => {
       try { s.stop(); } catch (e) {}
     });

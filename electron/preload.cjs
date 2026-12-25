@@ -27,6 +27,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getElevenLabsVoices: (opts) => ipcRenderer.invoke('elevenlabs-get-voices', opts),
   generateElevenLabsTts: (opts) => ipcRenderer.invoke('elevenlabs-generate-tts', opts),
 
+  // IA en Appel (Multi-API LLM, STT & Low-Latency Binary TTS)
+  aiCallChat: (opts) => ipcRenderer.invoke('ai-call-chat', opts),
+  aiCallTranscribe: (opts) => ipcRenderer.invoke('ai-call-transcribe', opts),
+  aiCallTts: (opts) => ipcRenderer.invoke('ai-call-tts', opts),
+  aiCallAbort: (opts) => ipcRenderer.invoke('ai-call-abort', opts),
+  setAiCallHotkey: (opts) => ipcRenderer.invoke('set-ai-call-hotkey', opts),
+  onTriggerAiCallToggle: (callback) => {
+    const handler = () => callback();
+    ipcRenderer.on('trigger-ai-call-toggle', handler);
+    return () => ipcRenderer.removeListener('trigger-ai-call-toggle', handler);
+  },
+
   // MyInstants Scraper API
   searchMyInstants: (opts) => ipcRenderer.invoke('search-myinstants', opts),
   getTrendingMyInstants: (opts) => ipcRenderer.invoke('get-trending-myinstants', opts),
