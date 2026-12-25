@@ -651,6 +651,13 @@ export default function AiCallPanel({ audioInputDevices = [], onNotify }) {
             </div>
           </div>
 
+          {/* Live Diagnostic Line (never silently drops utterances!) */}
+          {snap.lastDebugNote && (
+            <div className="px-2.5 py-1.5 rounded-lg bg-cyan-950/40 border border-cyan-500/20 text-[10px] font-mono text-cyan-200 truncate shrink-0" title={snap.lastDebugNote}>
+              {snap.lastDebugNote}
+            </div>
+          )}
+
           {/* Messages Feed */}
           <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-2 pr-1">
             {snap.messagesLog.length === 0 ? (

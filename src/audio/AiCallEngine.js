@@ -61,6 +61,7 @@ class AiCallEngine {
     this.micActive = false;
     this.othersSourceLabel = '';
     this.lastLatencyMs = 0;
+    this.lastDebugNote = '';
 
     // Conversation & budget
     this.history = [];
@@ -188,6 +189,7 @@ class AiCallEngine {
       micActive: this.micActive,
       othersSourceLabel: this.othersSourceLabel,
       lastLatencyMs: this.lastLatencyMs,
+      lastDebugNote: this.lastDebugNote,
       messagesLog: this.messagesLog,
       historyCount: Math.floor(this.history.length / 2),
       stats: { ...this.stats }
@@ -954,6 +956,7 @@ class AiCallEngine {
           console.error('[AiCall] Utterance error:', e);
         });
       } else if (this.isActive && !this.isPaused && this.status === 'speech_detected') {
+        this.lastDebugNote = `Son trop court (${Math.round(durationMs)}ms)`;
         this._setStatus('listening');
       }
     }
@@ -1000,6 +1003,10 @@ class AiCallEngine {
 
       const wavBytes = encodeWav16kMono(merged, sampleRate);
       const audioDurationSec = totalSamples / sampleRate;
+      this.lastDebugNote = this.config.sttProvider === 'gemini_direct'
+        ? `Audio ${(audioDurationSec).toFixed(1)}s envoyé à Gemini...`
+        : `Transcription (${(audioDurationSec).toFixed(1)}s)...`;
+      this._emit();
 
       const systemPrompt = buildCompactSystemPrompt({
         aiName: this.config.aiName,
@@ -1048,9 +1055,13 @@ class AiCallEngine {
         this._recomputeCost();
 
         if (res.skip || !res.reply) {
+          this.lastDebugNote = res.skip
+            ? 'Gemini a ignoré l\'extrait (silence/bruit ou mot-clé absent)'
+            : 'Gemini a renvoyé une réponse vide';
           this._setStatus('listening');
           return;
         }
+        this.lastDebugNote = '';
         heard = res.heard || '(audio)';
         reply = res.reply;
       } else {
@@ -1075,6 +1086,8 @@ class AiCallEngine {
 
         heard = String(sttRes.text || '').trim();
         if (sttRes.skip || !heard) {
+          const raw = sttRes.rawText ? ` (« ${sttRes.rawText.slice(0, 40)} »)` : '';
+          this.lastDebugNote = `STT ignoré : rien compris / bruit${raw}`;
           this._setStatus('listening');
           return;
         }
@@ -1084,10 +1097,14 @@ class AiCallEngine {
           const normHeard = normalizeForMatch(heard);
           const matched = wakeWords.some((w) => normHeard.includes(normalizeForMatch(w)));
           if (!matched) {
+            this.lastDebugNote = `Mot-clé absent dans « ${heard.slice(0, 45)} »`;
             this._setStatus('listening');
             return;
           }
         }
+
+        this.lastDebugNote = `Entendu : « ${heard.slice(0, 45)} » → IA...`;
+        this._emit();
 
         const historySlice = this._buildHistorySlice();
         const messages = [...historySlice, { role: 'user', content: heard }];
@@ -1118,9 +1135,9 @@ class AiCallEngine {
 
         reply = String(llmRes.reply || '').trim();
         if (!reply) {
-          this._setStatus('listening');
-          return;
+          throw new Error('L\'IA a renvoyé une réponse vide');
         }
+        this.lastDebugNote = '';
       }
 
       this._pushHistory(heard, reply);
@@ -1204,13 +1221,13 @@ class AiCallEngine {
     }
 
     this._setStatus('speaking');
-    await soundEngine.playAiSpeech(ttsRes.audioBytes, {
+    const played = await soundEngine.playAiSpeech(ttsRes.audioBytes, {
       volume: this.config.aiVolume,
       monitorLocal: this.config.monitorLocal,
       onFinish: () => {
         if (turnId !== this._turnId) return;
         this._lastReplyEndedAt = Date.now();
-        this._echoCooldownUntil = Date.now() + (this.config.echoCooldownMs || 700);
+        this._echoCooldownUntil = Date.now() + (this.config.echoCooldownMs || 500);
         this._resetVadBuffers();
         if (this.isActive && !this.isPaused) {
           this._setStatus('listening');
@@ -1219,6 +1236,9 @@ class AiCallEngine {
         }
       }
     });
+    if (!played && turnId === this._turnId) {
+      throw new Error('Impossible de lire l\'audio de réponse (décodage/sortie audio)');
+    }
   }
 
   /**

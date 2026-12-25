@@ -1,6 +1,6 @@
 {
   "name": "freepad",
-  "version": "1.7.1",
+  "version": "1.7.2",
   "description": "FreePad - Modern Free Soundboard with Audio Injection and Global Hotkeys (All Rights Reserved)",
   "main": "electron/main.cjs",
   "type": "module",

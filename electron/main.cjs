@@ -959,8 +959,11 @@ function getFfmpegPath() {
   return 'ffmpeg';
 }
 
+let _ensureBridgePromise = null;
+
 function ensureApoBridgeRunning() {
-  return new Promise((resolve) => {
+  if (_ensureBridgePromise) return _ensureBridgePromise;
+  _ensureBridgePromise = new Promise((resolve) => {
     const probe = net.connect('\\\\.\\pipe\\freepad_apo', () => {
       probe.end();
       resolve(true);
@@ -985,7 +988,10 @@ function ensureApoBridgeRunning() {
       }
       setTimeout(() => resolve(true), 250);
     });
+  }).finally(() => {
+    _ensureBridgePromise = null;
   });
+  return _ensureBridgePromise;
 }
 
 function sendApoCommand(cmd, payload = null) {
@@ -1776,6 +1782,7 @@ function isLikelySilenceHallucination(text) {
 function sanitizeSpokenReply(text) {
   if (!text) return '';
   return String(text)
+    .replace(/<think>[\s\S]*?<\/think>/gi, ' ')
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/\*\*([^*\n]+)\*\*/g, '$1')
     .replace(/\*[^*\n]{1,40}\*/g, ' ')
@@ -1784,6 +1791,10 @@ function sanitizeSpokenReply(text) {
     .replace(/[\p{Extended_Pictographic}\uFE0F]/gu, '')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function isReasoningModelId(modelId) {
+  return /gpt-oss|(^|\/)(o1|o3|o4|gpt-5)|qwen3|deepseek-r1/i.test(String(modelId || ''));
 }
 
 function parseGeminiDirectJson(rawText) {
@@ -1870,7 +1881,8 @@ async function callGeminiChat({ apiKey, model, systemPrompt, messages, maxTokens
       );
     } else {
       audioPromptParts.push(
-        `Écoute cet extrait audio d'un appel vocal. S'il n'y a que du silence, du bruit, un rire seul ou rien d'intelligible, renvoie {"skip":true}. `
+        `Écoute cet extrait audio d'un appel vocal Discord. Si c'est du silence total ou du bruit sans aucune parole humaine, renvoie {"skip":true}. ` +
+        `Sinon, même si la phrase est très courte ou familière, réponds naturellement. `
       );
     }
     audioPromptParts.push(
@@ -1957,10 +1969,16 @@ async function callGeminiChat({ apiKey, model, systemPrompt, messages, maxTokens
     };
   }
 
+  const reply = sanitizeSpokenReply(rawText);
+  if (!reply) {
+    const finishReason = candidate?.finishReason || 'UNKNOWN';
+    throw new Error(`Réponse Gemini vide (finishReason=${finishReason})`);
+  }
+
   return {
     skip: false,
     heard: '',
-    reply: sanitizeSpokenReply(rawText),
+    reply,
     usage
   };
 }
@@ -2041,34 +2059,48 @@ async function callOpenAiCompatChat({ provider, apiKey, baseUrl, model, systemPr
     fullMessages.push({ role: m.role === 'assistant' ? 'assistant' : 'user', content: String(m.content) });
   }
 
-  const makePayload = (useMaxCompletionTokens = false) => {
+  const cleanModel = String(model || '').trim();
+  const isReasoning = isReasoningModelId(cleanModel);
+  // Reasoning models (e.g. Groq openai/gpt-oss-20b) share the output budget between thinking & final answer!
+  // A tiny max_tokens=50 causes empty content ("") with finish_reason="length".
+  const effectiveMaxTokens = isReasoning ? Math.max(512, Number(maxTokens) || 50) : (Number(maxTokens) || 50);
+
+  const makePayload = ({ useMaxCompletionTokens = false, includeReasoningEffort = false } = {}) => {
     const payload = {
-      model: String(model || '').trim(),
+      model: cleanModel,
       messages: fullMessages,
       temperature: Number.isFinite(temperature) ? temperature : 0.7
     };
     if (useMaxCompletionTokens) {
-      payload.max_completion_tokens = maxTokens || 70;
+      payload.max_completion_tokens = effectiveMaxTokens;
     } else {
-      payload.max_tokens = maxTokens || 70;
+      payload.max_tokens = effectiveMaxTokens;
+    }
+    if (includeReasoningEffort && provider === 'groq') {
+      payload.reasoning_effort = 'low';
     }
     return payload;
   };
 
+  let useMaxComp = isReasoning && (provider === 'groq' || provider === 'openai');
+  let useEffort = isReasoning && provider === 'groq';
+
   let resp = await fetch(endpoint, {
     method: 'POST',
     headers,
-    body: JSON.stringify(makePayload(false)),
+    body: JSON.stringify(makePayload({ useMaxCompletionTokens: useMaxComp, includeReasoningEffort: useEffort })),
     signal
   });
 
   if (!resp.ok && resp.status === 400) {
     const errText = await resp.text().catch(() => '');
-    if (/max_completion_tokens/i.test(errText)) {
+    const retryComp = /max_completion_tokens/i.test(errText) ? true : useMaxComp;
+    const retryEffort = /reasoning_effort/i.test(errText) ? false : useEffort;
+    if (retryComp !== useMaxComp || retryEffort !== useEffort) {
       resp = await fetch(endpoint, {
         method: 'POST',
         headers,
-        body: JSON.stringify(makePayload(true)),
+        body: JSON.stringify(makePayload({ useMaxCompletionTokens: retryComp, includeReasoningEffort: retryEffort })),
         signal
       });
     } else {
@@ -2086,15 +2118,25 @@ async function callOpenAiCompatChat({ provider, apiKey, baseUrl, model, systemPr
   }
 
   const data = await resp.json();
-  const content = data?.choices?.[0]?.message?.content;
+  const choice = data?.choices?.[0];
+  const content = choice?.message?.content;
   const rawText = Array.isArray(content)
     ? content.map((c) => (typeof c === 'string' ? c : (c?.text || ''))).join('')
     : String(content || '');
 
+  const reply = sanitizeSpokenReply(rawText);
+  if (!reply) {
+    const reason = choice?.finish_reason || 'empty';
+    const rTokens = data?.usage?.completion_tokens_details?.reasoning_tokens || 0;
+    throw new Error(
+      `Réponse vide de ${cleanModel} (finish=${reason}${rTokens ? `, reasoning=${rTokens} tok` : ''}). Essaie un autre modèle ou augmente les tokens max.`
+    );
+  }
+
   return {
     skip: false,
     heard: '',
-    reply: sanitizeSpokenReply(rawText),
+    reply,
     usage: {
       inputTokens: data?.usage?.prompt_tokens || 0,
       outputTokens: data?.usage?.completion_tokens || 0
@@ -2293,6 +2335,7 @@ ipcMain.handle('ai-call-transcribe', async (event, payload = {}) => {
     return {
       success: true,
       text: skip ? '' : cleanText,
+      rawText: cleanText,
       skip,
       latencyMs: Date.now() - startedAt
     };

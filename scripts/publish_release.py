@@ -38,8 +38,8 @@ if not TOKEN:
     print("ERROR: GitHub token not found. Please set GITHUB_TOKEN or authenticate git.")
     sys.exit(1)
 
-RELEASE_NAME = f"FreePad {TAG} — Fix détection Discord (WASAPI double-canal) & réponses ultra-rapides"
-BODY = f"""# ⚡ FreePad {TAG} — Fix détection Discord & réponses quasi instantanées
+RELEASE_NAME = f"FreePad {TAG} — Fix réponses vides (modèles reasoning Groq) & diagnostics en direct"
+BODY = f"""# 🔧 FreePad {TAG} — Fix réponses muettes & diagnostic en direct
 
 **Fait par zioti** — Le soundboard moderne et gratuit pour Windows avec injection micro native (100% sans câble virtuel).
 
@@ -47,16 +47,14 @@ BODY = f"""# ⚡ FreePad {TAG} — Fix détection Discord & réponses quasi inst
 
 ### 📝 Quoi de neuf dans la v{VERSION} ?
 
-#### 🎧 Détection fiable des amis sur Discord (WASAPI natif double-canal)
-* **Nouveau flux WASAPI loopback natif (`STREAM_LOOPBACK`) dans `FreePadApoBridge.exe` :** Remplace `getDisplayMedia` (qui pouvait rester silencieux sur certains casques Windows/Discord) par une capture directe à 16 kHz mono basse latence.
-* **Support `eConsole` + `eCommunications` (Discord Chat) :** Si votre casque possède un canal **Jeu/PC** et un canal **Chat/Communications** séparés (Logitech G PRO X, SteelSeries Sonar, Razer, HyperX, Bluetooth...), FreePad capte **les deux en même temps** automatiquement !
-* **Formats étendus :** Supporte les sorties mono, stéréo, 5.1, 7.1 (float 32-bit et PCM 16-bit).
-* **VAD plus sensible & gain auto avant transcription :** Seuil par défaut abaissé (`0.010`, réglable dès `0.002`), auto-gain doux (+15 dB max) pour que même les potes qui parlent bas sur Discord soient parfaitement entendus et transcrits, et vumètre beaucoup plus lisible.
+#### 🧠 Fix critique : réponses silencieuses / vides sur les modèles reasoning
+* **Groq `openai/gpt-oss-20b` / `120b` (et modèles `o1/o3/o4/qwen3/deepseek-r1`) :** Avec un plafond `max_tokens` trop bas (50 tokens), ces modèles dépensaient tout leur budget dans leur réflexion interne et renvoyaient un texte vide sans erreur. FreePad applique désormais automatiquement **`reasoning_effort: "low"`** et un budget interne suffisant (`>= 512 tokens`) tout en gardant la consigne orale d'une phrase ultra-courte.
+* **Nettoyage `<think>...</think>` :** Retire automatiquement les blocs de réflexion bruts émis par certains modèles locaux (Ollama/Qwen/DeepSeek) avant la synthèse vocale.
+* **Gemini Audio Direct moins restrictif :** Ne ignore plus les phrases courtes ou familières sur Discord.
 
-#### ⚡ Réponses quasi instantanées
-* **Voix Microsoft Neural HD en streaming RAM + WebSocket pré-chauffé :** Fini la reconnexion WebSocket et l'écriture disque à chaque phrase (~650 ms économisés sur chaque réponse !).
-* **Délais réduits par défaut :** Fin de phrase abaissée à **`0.48s`** (au lieu de `0.85s`), détection d'attaque à **`40 ms`**, cooldown par défaut à **`0s`**, `maxTokens` à **`50`** (1 phrase orale punchy), buffer audio réduit à `2048` et **Gemini 2.5 Flash-Lite** / **Groq `openai/gpt-oss-20b`** mis par défaut.
-* **Migration automatique :** Les réglages existants v1.7.0 passent automatiquement aux nouveaux seuils rapides et sensibles.
+#### 🔍 Diagnostic en direct (plus jamais de silence sans explication)
+* Nouvelle ligne d'état en direct dans l'onglet **IA Appel** indiquant exactement chaque étape : envoi audio, texte entendu par STT, raison si un extrait est ignoré (`silence`, `bruit`, `mot-clé absent`, `son trop court`) ou erreur exacte si un modèle renvoie une réponse vide / échec de lecture audio.
+* Correction d'une race condition dans `ensureApoBridgeRunning()` qui pouvait lancer plusieurs instances de `FreePadApoBridge.exe` au démarrage simultané.
 
 ---
 
