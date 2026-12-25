@@ -59,6 +59,7 @@ class AiCallEngine {
     this.lastWarning = '';
     this.othersActive = false;
     this.micActive = false;
+    this.othersSourceLabel = '';
     this.lastLatencyMs = 0;
 
     // Conversation & budget
@@ -75,19 +76,29 @@ class AiCallEngine {
 
     // Audio pipeline
     this._audioCtx = null;
+    this._usingNativeLoopback = false;
+    this._unsubLoopbackChunk = null;
+    this._unsubLoopbackStatus = null;
     this._othersStream = null;
     this._micStream = null;
     this._othersGain = null;
     this._micGain = null;
     this._mixGain = null;
     this._processor = null;
+    this._micProcessor = null;
     this._zeroOut = null;
     this._othersAnalyser = null;
     this._micAnalyser = null;
     this._othersBuf = null;
     this._micBuf = null;
 
-    // VAD buffers
+    // Mic -> 16kHz FIFO resampler (synced with native loopback clock)
+    this._micFifoChunks = [];
+    this._micFifoSamples = 0;
+    this._micResamplePos = 0;
+    this._micLastSample = 0;
+
+    // VAD buffers (always 16kHz mono Float32)
     this._preRollChunks = [];
     this._speechChunks = [];
     this._speechSampleCount = 0;
@@ -112,7 +123,21 @@ class AiCallEngine {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
-        return deepMergeConfig(DEFAULT_AI_CALL_CONFIG, JSON.parse(raw));
+        const parsed = JSON.parse(raw);
+        const merged = deepMergeConfig(DEFAULT_AI_CALL_CONFIG, parsed);
+        // Auto-migrate v1 configs to responsive Discord-ready v2 defaults
+        if ((parsed.configVersion || 1) < 2) {
+          merged.configVersion = 2;
+          if (parsed.vadThreshold === 0.022) merged.vadThreshold = DEFAULT_AI_CALL_CONFIG.vadThreshold;
+          if (parsed.silenceDurationMs === 850) merged.silenceDurationMs = DEFAULT_AI_CALL_CONFIG.silenceDurationMs;
+          if (parsed.cooldownSeconds === 1) merged.cooldownSeconds = DEFAULT_AI_CALL_CONFIG.cooldownSeconds;
+          if (parsed.maxTokens === 70) merged.maxTokens = DEFAULT_AI_CALL_CONFIG.maxTokens;
+          if (parsed.minSpeechMs === 450) merged.minSpeechMs = DEFAULT_AI_CALL_CONFIG.minSpeechMs;
+          if (parsed.echoCooldownMs === 700) merged.echoCooldownMs = DEFAULT_AI_CALL_CONFIG.echoCooldownMs;
+          if (merged.models?.groq === 'llama-3.3-70b-versatile') merged.models.groq = 'openai/gpt-oss-20b';
+          try { localStorage.setItem(STORAGE_KEY, JSON.stringify(merged)); } catch {}
+        }
+        return merged;
       }
     } catch {}
     return deepMergeConfig(DEFAULT_AI_CALL_CONFIG, null);
@@ -161,6 +186,7 @@ class AiCallEngine {
       lastWarning: this.lastWarning,
       othersActive: this.othersActive,
       micActive: this.micActive,
+      othersSourceLabel: this.othersSourceLabel,
       lastLatencyMs: this.lastLatencyMs,
       messagesLog: this.messagesLog,
       historyCount: Math.floor(this.history.length / 2),
@@ -213,6 +239,7 @@ class AiCallEngine {
     const prevListenOthers = this.config.listenOthers;
     const prevListenMic = this.config.listenMic;
     const prevMicDeviceId = this.config.micDeviceId;
+    const prevNeuralVoiceId = this.config.neuralVoiceId;
 
     this.config = deepMergeConfig(this.config, patch);
 
@@ -244,11 +271,18 @@ class AiCallEngine {
         this._micGain.gain.setTargetAtTime(this.config.listenMic ? 1.0 : 0.0, this._audioCtx.currentTime, 0.02);
       }
       if (this.config.listenOthers && !prevListenOthers && !this.othersActive) {
-        this._attachOthersStream().catch(() => {});
+        this._attachOthersStream().then(() => {
+          if (this._usingNativeLoopback && this.config.listenMic && !this._micProcessor) {
+            this._attachMicStream().catch(() => {});
+          }
+        }).catch(() => {});
       }
       if ((this.config.listenMic && !prevListenMic && !this.micActive) ||
           (this.config.micDeviceId !== prevMicDeviceId && this.config.listenMic)) {
         this._attachMicStream().catch(() => {});
+      }
+      if (this.config.ttsEngine === 'neural' && patch.neuralVoiceId && patch.neuralVoiceId !== prevNeuralVoiceId) {
+        window.electronAPI?.aiCallWarmupTts?.({ voice: this.getSelectedNeuralVoiceEdgeId() }).catch(() => {});
       }
     }
 
@@ -336,26 +370,158 @@ class AiCallEngine {
     this._emit();
   }
 
+  _downsampleTo16k(floatBuf, inputRate) {
+    if (!inputRate || inputRate <= 16000) return new Float32Array(floatBuf);
+    const step = inputRate / 16000;
+    const out = [];
+    let pos = this._micResamplePos;
+    let last = this._micLastSample;
+    for (let i = 0; i < floatBuf.length; i++) {
+      const cur = floatBuf[i];
+      while (pos < 1.0) {
+        out.push(last + (cur - last) * pos);
+        pos += step;
+      }
+      pos -= 1.0;
+      last = cur;
+    }
+    this._micResamplePos = pos;
+    this._micLastSample = last;
+    return Float32Array.from(out);
+  }
+
+  _pushMic16k(chunk16k) {
+    if (!chunk16k || chunk16k.length === 0) return;
+    this._micFifoChunks.push(chunk16k);
+    this._micFifoSamples += chunk16k.length;
+    // Keep max ~160ms queued so mic & Discord loopback stay tightly aligned
+    while (this._micFifoSamples > 2560 && this._micFifoChunks.length > 1) {
+      const dropped = this._micFifoChunks.shift();
+      this._micFifoSamples -= dropped.length;
+    }
+  }
+
+  _popMic16k(requested) {
+    const out = new Float32Array(requested);
+    let written = 0;
+    while (written < requested && this._micFifoChunks.length > 0) {
+      const head = this._micFifoChunks[0];
+      const need = requested - written;
+      if (head.length <= need) {
+        out.set(head, written);
+        written += head.length;
+        this._micFifoSamples -= head.length;
+        this._micFifoChunks.shift();
+      } else {
+        out.set(head.subarray(0, need), written);
+        this._micFifoChunks[0] = head.subarray(need);
+        this._micFifoSamples -= need;
+        written += need;
+      }
+    }
+    return out;
+  }
+
+  _handleNativeLoopbackChunk(rawBytes) {
+    if (!this.isActive || !this._usingNativeLoopback || !rawBytes) return;
+    const u8 = rawBytes instanceof Uint8Array
+      ? rawBytes
+      : ArrayBuffer.isView(rawBytes)
+        ? new Uint8Array(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength)
+        : new Uint8Array(rawBytes);
+    const sampleCount = Math.floor(u8.byteLength / 2);
+    if (sampleCount === 0) return;
+
+    const view = new DataView(u8.buffer, u8.byteOffset, sampleCount * 2);
+    const othersChunk = new Float32Array(sampleCount);
+    const listenOthers = !!this.config.listenOthers;
+    for (let i = 0; i < sampleCount; i++) {
+      othersChunk[i] = listenOthers ? view.getInt16(i * 2, true) / 32768 : 0;
+    }
+
+    const listenMic = !!this.config.listenMic && this.micActive;
+    const micChunk = listenMic ? this._popMic16k(sampleCount) : null;
+
+    const mixed = new Float32Array(sampleCount);
+    for (let i = 0; i < sampleCount; i++) {
+      let s = othersChunk[i] + (micChunk ? micChunk[i] : 0);
+      if (s > 1) s = 1;
+      else if (s < -1) s = -1;
+      mixed[i] = s;
+    }
+
+    const othersRms = listenOthers ? computeRms(othersChunk) : 0;
+    const micRms = micChunk ? computeRms(micChunk) : 0;
+    this._handle16kFrame(mixed, othersRms, micRms);
+  }
+
   async _attachOthersStream() {
     if (!this._audioCtx || !this._mixGain) return false;
+    if (this._unsubLoopbackChunk) {
+      this._unsubLoopbackChunk();
+      this._unsubLoopbackChunk = null;
+    }
+    if (this._unsubLoopbackStatus) {
+      this._unsubLoopbackStatus();
+      this._unsubLoopbackStatus = null;
+    }
+    if (window.electronAPI?.aiCallStopLoopback) {
+      window.electronAPI.aiCallStopLoopback().catch(() => {});
+    }
     if (this._othersStream) {
       this._othersStream.getTracks().forEach((t) => { try { t.stop(); } catch {} });
       this._othersStream = null;
     }
+    this._usingNativeLoopback = false;
     this.othersActive = false;
+    this.othersSourceLabel = '';
+
+    // 1. PRIORITY: Native Windows WASAPI Loopback (eConsole + eCommunications / Discord Chat!)
+    if (window.electronAPI?.aiCallStartLoopback && window.electronAPI?.onAiCallLoopbackChunk) {
+      try {
+        this._unsubLoopbackChunk = window.electronAPI.onAiCallLoopbackChunk((chunk) => {
+          this._handleNativeLoopbackChunk(chunk);
+        });
+        this._unsubLoopbackStatus = window.electronAPI.onAiCallLoopbackStatus((st) => {
+          if (!st?.active && this._usingNativeLoopback) {
+            this.othersActive = false;
+            this.othersSourceLabel = 'Loopback arrêté';
+            this._emit();
+          }
+        });
+        const res = await window.electronAPI.aiCallStartLoopback();
+        if (res?.success) {
+          this._usingNativeLoopback = true;
+          this.othersActive = true;
+          this.othersSourceLabel = res.sourceCount > 1
+            ? 'WASAPI (PC + Discord Chat)'
+            : 'WASAPI (Système / Discord)';
+          this._emit();
+          return true;
+        }
+        console.warn('[AiCall] Native WASAPI loopback unavailable, falling back:', res?.error);
+        if (this._unsubLoopbackChunk) { this._unsubLoopbackChunk(); this._unsubLoopbackChunk = null; }
+        if (this._unsubLoopbackStatus) { this._unsubLoopbackStatus(); this._unsubLoopbackStatus = null; }
+      } catch (err) {
+        console.warn('[AiCall] Native loopback exception:', err?.message || err);
+        if (this._unsubLoopbackChunk) { this._unsubLoopbackChunk(); this._unsubLoopbackChunk = null; }
+        if (this._unsubLoopbackStatus) { this._unsubLoopbackStatus(); this._unsubLoopbackStatus = null; }
+      }
+    }
+
+    // 2. FALLBACK: Electron getDisplayMedia loopback (keep video track alive if stopping kills audio!)
     try {
       const stream = await navigator.mediaDevices.getDisplayMedia({
         video: true,
         audio: true
       });
-      // Immediately release video capture — keep only system/Discord loopback audio!
-      stream.getVideoTracks().forEach((t) => { try { t.stop(); } catch {} });
       const audioTracks = stream.getAudioTracks();
       if (audioTracks.length === 0 || audioTracks[0].readyState !== 'live') {
         throw new Error('Piste audio système indisponible');
       }
       audioTracks[0].onended = () => {
         this.othersActive = false;
+        this.othersSourceLabel = '';
         this._emit();
       };
       this._othersStream = stream;
@@ -371,12 +537,14 @@ class AiCallEngine {
       this._othersAnalyser = analyser;
       this._othersBuf = new Float32Array(analyser.fftSize);
       this.othersActive = true;
+      this.othersSourceLabel = 'Capture écran (secours)';
       this._emit();
       return true;
     } catch (err) {
-      console.warn('[AiCall] Loopback capture failed:', err?.message || err);
-      this.lastWarning = 'Capture de l\'appel (les autres) indisponible — vérifie les permissions Windows.';
+      console.warn('[AiCall] Loopback fallback failed:', err?.message || err);
+      this.lastWarning = 'Capture de l\'appel (les autres) indisponible — vérifie le périphérique de sortie Windows.';
       this.othersActive = false;
+      this.othersSourceLabel = '';
       this._emit();
       return false;
     }
@@ -384,10 +552,21 @@ class AiCallEngine {
 
   async _attachMicStream() {
     if (!this._audioCtx || !this._mixGain) return false;
+    if (this._micProcessor) {
+      try {
+        this._micProcessor.onaudioprocess = null;
+        this._micProcessor.disconnect();
+      } catch {}
+      this._micProcessor = null;
+    }
     if (this._micStream) {
       this._micStream.getTracks().forEach((t) => { try { t.stop(); } catch {} });
       this._micStream = null;
     }
+    this._micFifoChunks = [];
+    this._micFifoSamples = 0;
+    this._micResamplePos = 0;
+    this._micLastSample = 0;
     this.micActive = false;
     try {
       const savedMic = this.config.micDeviceId || localStorage.getItem('freepad_selected_mic') || '';
@@ -414,7 +593,22 @@ class AiCallEngine {
       analyser.fftSize = 256;
       src.connect(gain);
       gain.connect(analyser);
-      gain.connect(this._mixGain);
+
+      if (this._usingNativeLoopback) {
+        // Resample mic cleanly to 16kHz FIFO consumed by native WASAPI loopback clock (zero double mix!)
+        const micProc = this._audioCtx.createScriptProcessor(2048, 1, 1);
+        micProc.onaudioprocess = (e) => {
+          if (!this.isActive || !this.config.listenMic) return;
+          const chunk16k = this._downsampleTo16k(e.inputBuffer.getChannelData(0), this._audioCtx.sampleRate);
+          this._pushMic16k(chunk16k);
+        };
+        gain.connect(micProc);
+        micProc.connect(this._zeroOut);
+        this._micProcessor = micProc;
+      } else {
+        gain.connect(this._mixGain);
+      }
+
       this._micGain = gain;
       this._micAnalyser = analyser;
       this._micBuf = new Float32Array(analyser.fftSize);
@@ -457,7 +651,7 @@ class AiCallEngine {
       mixGain.channelCountMode = 'explicit';
       this._mixGain = mixGain;
 
-      const processor = ctx.createScriptProcessor(4096, 1, 1);
+      const processor = ctx.createScriptProcessor(2048, 1, 1);
       const zeroOut = ctx.createGain();
       zeroOut.gain.value = 0.0;
       this._processor = processor;
@@ -469,21 +663,34 @@ class AiCallEngine {
 
       this._resetVadBuffers();
 
-      processor.onaudioprocess = (e) => {
-        this._handleAudioFrame(e.inputBuffer.getChannelData(0));
-      };
+      // Attach loopback FIRST so _attachMicStream knows whether native 16kHz clock is active!
+      if (this.config.listenOthers) {
+        await this._attachOthersStream();
+      }
+      if (this.config.listenMic) {
+        await this._attachMicStream();
+      }
 
-      const tasks = [];
-      if (this.config.listenOthers) tasks.push(this._attachOthersStream());
-      if (this.config.listenMic) tasks.push(this._attachMicStream());
-      await Promise.all(tasks);
+      // Only drive VAD from WebAudio processor when native loopback clock is NOT running
+      processor.onaudioprocess = (e) => {
+        if (!this.isActive || this._usingNativeLoopback) return;
+        const raw = e.inputBuffer.getChannelData(0);
+        const chunk16k = this._downsampleTo16k(raw, ctx.sampleRate);
+        const { others, mic } = this._sampleIndividualLevels();
+        this._handle16kFrame(chunk16k, others, mic);
+      };
 
       if (!this.othersActive && !this.micActive) {
         throw new Error('Impossible de capter l\'audio (ni appel système, ni micro).');
       }
 
+      // Pre-warm Microsoft Neural HD WebSocket in parallel so the very first reply is instant!
+      if (this.config.ttsEngine === 'neural' && window.electronAPI?.aiCallWarmupTts) {
+        window.electronAPI.aiCallWarmupTts({ voice: this.getSelectedNeuralVoiceEdgeId() }).catch(() => {});
+      }
+
       this.isActive = true;
-      this._echoCooldownUntil = Date.now() + 350;
+      this._echoCooldownUntil = Date.now() + 250;
       this._setStatus('listening');
       return true;
     } catch (err) {
@@ -506,6 +713,26 @@ class AiCallEngine {
   }
 
   _teardownAudio() {
+    if (this._unsubLoopbackChunk) {
+      try { this._unsubLoopbackChunk(); } catch {}
+      this._unsubLoopbackChunk = null;
+    }
+    if (this._unsubLoopbackStatus) {
+      try { this._unsubLoopbackStatus(); } catch {}
+      this._unsubLoopbackStatus = null;
+    }
+    if (this._usingNativeLoopback || window.electronAPI?.aiCallStopLoopback) {
+      window.electronAPI?.aiCallStopLoopback?.().catch(() => {});
+    }
+    this._usingNativeLoopback = false;
+
+    if (this._micProcessor) {
+      try {
+        this._micProcessor.onaudioprocess = null;
+        this._micProcessor.disconnect();
+      } catch {}
+      this._micProcessor = null;
+    }
     if (this._processor) {
       try {
         this._processor.onaudioprocess = null;
@@ -533,8 +760,11 @@ class AiCallEngine {
     this._micGain = null;
     this._othersAnalyser = null;
     this._micAnalyser = null;
+    this._micFifoChunks = [];
+    this._micFifoSamples = 0;
     this.othersActive = false;
     this.micActive = false;
+    this.othersSourceLabel = '';
     if (this._audioCtx) {
       try { this._audioCtx.close(); } catch {}
       this._audioCtx = null;
@@ -646,12 +876,11 @@ class AiCallEngine {
     return { others, mic };
   }
 
-  _handleAudioFrame(inputData) {
-    if (!this.isActive || !this._audioCtx) return;
+  _handle16kFrame(chunk16k, othersRms, micRms) {
+    if (!this.isActive) return;
 
-    const mixedRms = computeRms(inputData);
-    const { others, mic } = this._sampleIndividualLevels();
-    this._emitLevels({ mic, others, mixed: mixedRms });
+    const mixedRms = computeRms(chunk16k);
+    this._emitLevels({ mic: micRms, others: othersRms, mixed: mixedRms });
 
     const now = Date.now();
     // Suppress VAD while paused, thinking, speaking, or draining echo tail
@@ -673,23 +902,24 @@ class AiCallEngine {
       return;
     }
 
-    const chunk = new Float32Array(inputData);
-    const threshold = Math.max(0.004, Number(this.config.vadThreshold) || 0.022);
-    const releaseThreshold = threshold * 0.78;
-    const silenceMs = Math.max(400, Number(this.config.silenceDurationMs) || 850);
-    const minSpeechMs = Math.max(250, Number(this.config.minSpeechMs) || 450);
-    const maxSpeechMs = Math.max(3000, Number(this.config.maxSpeechMs) || 12000);
+    const threshold = Math.max(0.002, Number(this.config.vadThreshold) || 0.010);
+    const releaseThreshold = threshold * 0.72;
+    const silenceMs = Math.max(280, Number(this.config.silenceDurationMs) || 480);
+    const minSpeechMs = Math.max(200, Number(this.config.minSpeechMs) || 320);
+    const maxSpeechMs = Math.max(3000, Number(this.config.maxSpeechMs) || 10000);
 
-    // Maintain ~400ms pre-roll (5 chunks * 4096 / 48000 ≈ 426ms)
-    this._preRollChunks.push(chunk);
-    if (this._preRollChunks.length > 5) {
-      this._preRollChunks.shift();
+    // Maintain ~320ms pre-roll at 16kHz (5120 samples)
+    this._preRollChunks.push(chunk16k);
+    let preSamples = this._preRollChunks.reduce((acc, c) => acc + c.length, 0);
+    while (preSamples > 5120 && this._preRollChunks.length > 1) {
+      preSamples -= this._preRollChunks.shift().length;
     }
 
     if (!this._isCapturingSpeech) {
       if (mixedRms >= threshold) {
         if (!this._onsetStartedAt) this._onsetStartedAt = now;
-        if (now - this._onsetStartedAt >= 90) {
+        // Fast 40ms onset so short words ("Yo!", "Ouais") are captured instantly!
+        if (now - this._onsetStartedAt >= 40) {
           this._isCapturingSpeech = true;
           this._speechStartedAt = this._onsetStartedAt;
           this._lastVoiceAt = now;
@@ -704,8 +934,8 @@ class AiCallEngine {
     }
 
     // Currently capturing speech
-    this._speechChunks.push(chunk);
-    this._speechSampleCount += chunk.length;
+    this._speechChunks.push(chunk16k);
+    this._speechSampleCount += chunk16k.length;
     if (mixedRms >= releaseThreshold) {
       this._lastVoiceAt = now;
     }
@@ -716,12 +946,11 @@ class AiCallEngine {
     if (elapsedSilenceMs >= silenceMs || elapsedSpeechMs >= maxSpeechMs) {
       const chunks = this._speechChunks;
       const totalSamples = this._speechSampleCount;
-      const sampleRate = this._audioCtx.sampleRate;
-      const durationMs = (totalSamples / sampleRate) * 1000;
+      const durationMs = (totalSamples / 16000) * 1000;
       this._resetVadBuffers();
 
       if (durationMs >= minSpeechMs) {
-        this._processUtteranceChunks(chunks, totalSamples, sampleRate).catch((e) => {
+        this._processUtteranceChunks(chunks, totalSamples, 16000).catch((e) => {
           console.error('[AiCall] Utterance error:', e);
         });
       } else if (this.isActive && !this.isPaused && this.status === 'speech_detected') {

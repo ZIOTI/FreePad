@@ -387,6 +387,310 @@ class FreePadApoBridge {
         }
     }
 
+    static volatile int liveLoopbackSessionId = 0;
+
+    class LiveLoopbackSource {
+        public string RoleName;
+        public string DeviceId;
+        public int InputSampleRate = 48000;
+        public volatile bool Running = false;
+        private Thread _thread;
+        private IMMDevice _device;
+        private readonly object _ringLock = new object();
+        private readonly float[] _ring = new float[16000 * 2]; // 2s max @ 16kHz mono
+        private int _readPos = 0;
+        private int _writePos = 0;
+        private int _count = 0;
+        private double _resamplePos = 0.0;
+        private float _lastSample = 0f;
+
+        public bool InitDevice(int role, string roleName) {
+            RoleName = roleName;
+            try {
+                var enumerator = (IMMDeviceEnumerator)new MMDeviceEnumeratorComObject();
+                IMMDevice dev;
+                int hr = enumerator.GetDefaultAudioEndpoint(0 /* eRender */, role, out dev);
+                if (hr != 0 || dev == null) {
+                    SafeLog("[LiveLoopback:" + roleName + "] GetDefaultAudioEndpoint error 0x" + hr.ToString("X"));
+                    return false;
+                }
+                string id = "";
+                try { dev.GetId(out id); } catch {}
+                DeviceId = id ?? "";
+                _device = dev;
+                return true;
+            } catch (Exception ex) {
+                SafeLog("[LiveLoopback:" + roleName + "] InitDevice error: " + ex.Message);
+                return false;
+            }
+        }
+
+        public void Start() {
+            if (_device == null) return;
+            Running = true;
+            _thread = new Thread(Worker) { IsBackground = true, Name = "FreePadLiveLB_" + RoleName };
+            _thread.Start();
+        }
+
+        public void Stop() {
+            Running = false;
+            try {
+                if (_thread != null && _thread.IsAlive) _thread.Join(350);
+            } catch {}
+        }
+
+        private void Push16k(float sample) {
+            if (sample > 1f) sample = 1f;
+            else if (sample < -1f) sample = -1f;
+            lock (_ringLock) {
+                if (_count >= _ring.Length) {
+                    _readPos = (_readPos + 1) % _ring.Length;
+                    _count--;
+                }
+                _ring[_writePos] = sample;
+                _writePos = (_writePos + 1) % _ring.Length;
+                _count++;
+            }
+        }
+
+        public int ReadSamples(float[] dst, int requested) {
+            lock (_ringLock) {
+                // Keep live latency low: drop stale backlog above ~140ms (2240 samples)
+                if (_count > 2240) {
+                    int drop = _count - 1600;
+                    _readPos = (_readPos + drop) % _ring.Length;
+                    _count -= drop;
+                }
+                int take = Math.Min(requested, _count);
+                for (int i = 0; i < take; i++) {
+                    dst[i] = _ring[_readPos];
+                    _readPos = (_readPos + 1) % _ring.Length;
+                }
+                _count -= take;
+                for (int i = take; i < requested; i++) dst[i] = 0f;
+                return take;
+            }
+        }
+
+        private void Worker() {
+            IAudioClient audioClient = null;
+            IAudioCaptureClient capture = null;
+            try {
+                Guid iidAudioClient = new Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
+                object clientObj;
+                int hr = _device.Activate(ref iidAudioClient, 1, IntPtr.Zero, out clientObj);
+                if (hr != 0 || clientObj == null) {
+                    SafeLog("[LiveLoopback:" + RoleName + "] Activate error 0x" + hr.ToString("X"));
+                    return;
+                }
+                audioClient = (IAudioClient)clientObj;
+                IntPtr pMixFormat;
+                hr = audioClient.GetMixFormat(out pMixFormat);
+                if (hr != 0 || pMixFormat == IntPtr.Zero) {
+                    SafeLog("[LiveLoopback:" + RoleName + "] GetMixFormat error 0x" + hr.ToString("X"));
+                    return;
+                }
+
+                ushort formatTag = (ushort)Marshal.ReadInt16(pMixFormat, 0);
+                short ch = Marshal.ReadInt16(pMixFormat, 2);
+                int sr = Marshal.ReadInt32(pMixFormat, 4);
+                short bits = Marshal.ReadInt16(pMixFormat, 14);
+                bool isFloat = (formatTag == 3) || (formatTag == 0xFFFE && bits == 32);
+                if (formatTag == 0xFFFE && bits == 32) {
+                    // Check SubFormat first DWORD: 3 = IEEE_FLOAT, 1 = PCM
+                    int subTag = Marshal.ReadInt32(pMixFormat, 24);
+                    isFloat = (subTag == 3);
+                }
+                if (ch <= 0) ch = 2;
+                if (sr <= 0) sr = 48000;
+                InputSampleRate = sr;
+                double step = (double)sr / 16000.0;
+
+                SafeLog(string.Format("[LiveLoopback:{0}] Start CH={1} SR={2} Bits={3} Float={4} ID={5}",
+                    RoleName, ch, sr, bits, isFloat, DeviceId));
+
+                Guid sessionGuid = Guid.Empty;
+                // 100ms buffer for responsive real-time capture
+                hr = audioClient.Initialize(0 /* SHARED */, 0x00020000 /* LOOPBACK */, 1000000, 0, pMixFormat, ref sessionGuid);
+                if (hr != 0) {
+                    SafeLog("[LiveLoopback:" + RoleName + "] Initialize error 0x" + hr.ToString("X"));
+                    return;
+                }
+
+                Guid iidCapture = new Guid("C8ADBD64-E71E-48A0-A4DE-185C395CD317");
+                object captureObj;
+                hr = audioClient.GetService(iidCapture, out captureObj);
+                if (hr != 0 || captureObj == null) {
+                    SafeLog("[LiveLoopback:" + RoleName + "] GetService error 0x" + hr.ToString("X"));
+                    return;
+                }
+                capture = (IAudioCaptureClient)captureObj;
+                hr = audioClient.Start();
+                if (hr != 0) {
+                    SafeLog("[LiveLoopback:" + RoleName + "] audioClient.Start error 0x" + hr.ToString("X"));
+                    return;
+                }
+
+                while (Running) {
+                    uint packetSize = 0;
+                    hr = capture.GetNextPacketSize(out packetSize);
+                    if (hr != 0) {
+                        SafeLog("[LiveLoopback:" + RoleName + "] GetNextPacketSize error 0x" + hr.ToString("X"));
+                        break;
+                    }
+                    if (packetSize == 0) {
+                        Thread.Sleep(5);
+                        continue;
+                    }
+
+                    while (packetSize > 0 && Running) {
+                        IntPtr pData;
+                        uint numFrames;
+                        uint flags;
+                        ulong devPos, qpcPos;
+                        hr = capture.GetBuffer(out pData, out numFrames, out flags, out devPos, out qpcPos);
+                        if (hr != 0) break;
+
+                        bool isSilent = (flags & 1) != 0 || pData == IntPtr.Zero;
+                        unsafe {
+                            float* pFloat = isFloat && !isSilent ? (float*)pData.ToPointer() : null;
+                            short* pShort = !isFloat && bits == 16 && !isSilent ? (short*)pData.ToPointer() : null;
+                            for (uint i = 0; i < numFrames; i++) {
+                                float mono = 0f;
+                                if (!isSilent) {
+                                    int baseIdx = (int)i * ch;
+                                    if (pFloat != null) {
+                                        if (ch == 8) {
+                                            mono = (pFloat[baseIdx + 0] + pFloat[baseIdx + 1]) * 0.5f
+                                                 + pFloat[baseIdx + 2] * 0.707f
+                                                 + (pFloat[baseIdx + 4] + pFloat[baseIdx + 5] + pFloat[baseIdx + 6] + pFloat[baseIdx + 7]) * 0.35f;
+                                            mono *= 0.65f;
+                                        } else if (ch == 6) {
+                                            mono = (pFloat[baseIdx + 0] + pFloat[baseIdx + 1]) * 0.5f
+                                                 + pFloat[baseIdx + 2] * 0.707f
+                                                 + (pFloat[baseIdx + 4] + pFloat[baseIdx + 5]) * 0.4f;
+                                            mono *= 0.68f;
+                                        } else if (ch == 2) {
+                                            mono = (pFloat[baseIdx + 0] + pFloat[baseIdx + 1]) * 0.707f;
+                                        } else if (ch == 1) {
+                                            mono = pFloat[baseIdx];
+                                        } else {
+                                            float sum = 0f;
+                                            for (int c = 0; c < ch; c++) sum += pFloat[baseIdx + c];
+                                            mono = sum / ch;
+                                        }
+                                    } else if (pShort != null) {
+                                        if (ch >= 2) {
+                                            mono = ((pShort[baseIdx + 0] + pShort[baseIdx + 1]) / 32768f) * 0.707f;
+                                        } else {
+                                            mono = pShort[baseIdx] / 32768f;
+                                        }
+                                    }
+                                }
+
+                                // Smooth linear resampler from InputSampleRate -> 16000 Hz
+                                while (_resamplePos < 1.0) {
+                                    float interp = _lastSample + (mono - _lastSample) * (float)_resamplePos;
+                                    Push16k(interp);
+                                    _resamplePos += step;
+                                }
+                                _resamplePos -= 1.0;
+                                _lastSample = mono;
+                            }
+                        }
+
+                        capture.ReleaseBuffer(numFrames);
+                        hr = capture.GetNextPacketSize(out packetSize);
+                        if (hr != 0) break;
+                    }
+                }
+
+                try { audioClient.Stop(); } catch {}
+                SafeLog("[LiveLoopback:" + RoleName + "] Stopped.");
+            } catch (Exception ex) {
+                SafeLog("[LiveLoopback:" + RoleName + "] Worker exception: " + ex.Message);
+            }
+        }
+    }
+
+    static void HandleLiveLoopbackStream(NamedPipeServerStream server, StreamWriter writer) {
+        int mySession = Interlocked.Increment(ref liveLoopbackSessionId);
+        var sources = new System.Collections.Generic.List<LiveLoopbackSource>();
+        try {
+            var consoleSrc = new LiveLoopbackSource();
+            if (consoleSrc.InitDevice(0 /* eConsole */, "Console")) {
+                sources.Add(consoleSrc);
+            }
+            var commSrc = new LiveLoopbackSource();
+            if (commSrc.InitDevice(2 /* eCommunications */, "Comm")) {
+                bool isSame = sources.Count > 0
+                    && !string.IsNullOrEmpty(sources[0].DeviceId)
+                    && string.Equals(sources[0].DeviceId, commSrc.DeviceId, StringComparison.OrdinalIgnoreCase);
+                if (!isSame) {
+                    sources.Add(commSrc);
+                }
+            }
+
+            if (sources.Count == 0) {
+                writer.WriteLine("LOOPBACK_FAILED NO_DEVICE");
+                writer.Flush();
+                return;
+            }
+
+            foreach (var s in sources) s.Start();
+
+            // Write header line, then raw little-endian Int16 PCM @ 16kHz mono (512 samples = 32ms per frame)
+            writer.WriteLine("LOOPBACK_READY " + sources.Count + " 16000");
+            writer.Flush();
+            SafeLog("[LiveLoopback] Streaming started with " + sources.Count + " endpoint(s).");
+
+            const int FRAME_SAMPLES = 512; // 32ms @ 16kHz
+            float[] mix = new float[FRAME_SAMPLES];
+            float[] tmp = new float[FRAME_SAMPLES];
+            byte[] outBytes = new byte[FRAME_SAMPLES * 2];
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            long nextTickMs = 32;
+
+            while (mySession == liveLoopbackSessionId && server.IsConnected) {
+                Array.Clear(mix, 0, FRAME_SAMPLES);
+                for (int sIdx = 0; sIdx < sources.Count; sIdx++) {
+                    sources[sIdx].ReadSamples(tmp, FRAME_SAMPLES);
+                    for (int i = 0; i < FRAME_SAMPLES; i++) {
+                        mix[i] += tmp[i];
+                    }
+                }
+
+                for (int i = 0; i < FRAME_SAMPLES; i++) {
+                    float v = mix[i];
+                    if (v > 1f) v = 1f;
+                    else if (v < -1f) v = -1f;
+                    short s = (short)(v < 0f ? v * 32768f : v * 32767f);
+                    outBytes[i * 2] = (byte)(s & 0xFF);
+                    outBytes[i * 2 + 1] = (byte)((s >> 8) & 0xFF);
+                }
+
+                server.Write(outBytes, 0, outBytes.Length);
+                server.Flush();
+
+                long waitMs = nextTickMs - sw.ElapsedMilliseconds;
+                if (waitMs > 0) {
+                    Thread.Sleep((int)waitMs);
+                } else if (waitMs < -128) {
+                    nextTickMs = sw.ElapsedMilliseconds;
+                }
+                nextTickMs += 32;
+            }
+        } catch (IOException) {
+            SafeLog("[LiveLoopback] Client disconnected.");
+        } catch (Exception ex) {
+            SafeLog("[LiveLoopback] Stream error: " + ex.Message);
+        } finally {
+            foreach (var s in sources) s.Stop();
+            SafeLog("[LiveLoopback] Streaming session ended.");
+        }
+    }
+
     static void StopWasapiReplay() {
         lock (replayLock) {
             isReplayRunning = false;
@@ -868,6 +1172,10 @@ class FreePadApoBridge {
                             }
                         }
                         SafeLog("[FreePadApoBridge] Persistent Voice Stream ended");
+                        return;
+                    }
+                    else if (line == "STREAM_LOOPBACK") {
+                        HandleLiveLoopbackStream(server, writer);
                         return;
                     }
                     else if (line == "START_REPLAY") {

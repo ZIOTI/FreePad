@@ -32,6 +32,19 @@ contextBridge.exposeInMainWorld('electronAPI', {
   aiCallTranscribe: (opts) => ipcRenderer.invoke('ai-call-transcribe', opts),
   aiCallTts: (opts) => ipcRenderer.invoke('ai-call-tts', opts),
   aiCallAbort: (opts) => ipcRenderer.invoke('ai-call-abort', opts),
+  aiCallWarmupTts: (opts) => ipcRenderer.invoke('ai-call-warmup-tts', opts),
+  aiCallStartLoopback: () => ipcRenderer.invoke('ai-call-start-loopback'),
+  aiCallStopLoopback: () => ipcRenderer.invoke('ai-call-stop-loopback'),
+  onAiCallLoopbackChunk: (callback) => {
+    const handler = (event, chunk) => callback(chunk);
+    ipcRenderer.on('ai-call-loopback-chunk', handler);
+    return () => ipcRenderer.removeListener('ai-call-loopback-chunk', handler);
+  },
+  onAiCallLoopbackStatus: (callback) => {
+    const handler = (event, status) => callback(status);
+    ipcRenderer.on('ai-call-loopback-status', handler);
+    return () => ipcRenderer.removeListener('ai-call-loopback-status', handler);
+  },
   setAiCallHotkey: (opts) => ipcRenderer.invoke('set-ai-call-hotkey', opts),
   onTriggerAiCallToggle: (callback) => {
     const handler = () => callback();

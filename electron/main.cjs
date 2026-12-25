@@ -143,6 +143,8 @@ function performQuitAndInstall() {
   isQuittingForUpdate = true;
   clearAutoInstallTimer();
   stopBackgroundHotkeys();
+  stopNativeLoopbackStream();
+  closeWarmEdgeTts();
   try {
     if (_remoteServer) _remoteServer.stopRemoteServer();
   } catch (e) {}
@@ -1510,9 +1512,241 @@ ipcMain.handle('elevenlabs-generate-tts', async (event, { apiKey, voiceId, text,
 });
 
 // ==========================================
-// 3B. IA EN APPEL (BYOK Multi-LLM, STT & Low-Latency Ephemeral TTS)
+// 3B. IA EN APPEL (BYOK Multi-LLM, STT, Persistent Edge TTS & Native Loopback)
 // ==========================================
 const aiCallControllers = new Map();
+let _warmEdgeTts = null;
+let _warmEdgeVoice = '';
+let _warmEdgeInitPromise = null;
+let _loopbackStreamSocket = null;
+let _loopbackStreamToken = 0;
+
+function closeWarmEdgeTts() {
+  if (_warmEdgeTts) {
+    try { _warmEdgeTts.close(); } catch {}
+    _warmEdgeTts = null;
+    _warmEdgeVoice = '';
+    _warmEdgeInitPromise = null;
+  }
+}
+
+async function getWarmEdgeTts(voice) {
+  const targetVoice = voice || 'fr-FR-RemyMultilingualNeural';
+  const { MsEdgeTTS, OUTPUT_FORMAT } = getMsEdgeModule();
+  if (!MsEdgeTTS) return null;
+
+  if (_warmEdgeTts && _warmEdgeVoice === targetVoice) {
+    if (_warmEdgeInitPromise) {
+      await _warmEdgeInitPromise;
+    }
+    return _warmEdgeTts;
+  }
+
+  closeWarmEdgeTts();
+  const tts = new MsEdgeTTS({ connectionTimeoutMs: 6000, synthesisTimeoutMs: 12000 });
+  _warmEdgeTts = tts;
+  _warmEdgeVoice = targetVoice;
+  const initPromise = tts.setMetadata(targetVoice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+  _warmEdgeInitPromise = initPromise;
+  try {
+    await initPromise;
+    if (_warmEdgeInitPromise === initPromise) _warmEdgeInitPromise = null;
+    return tts;
+  } catch (err) {
+    if (_warmEdgeTts === tts) closeWarmEdgeTts();
+    throw err;
+  }
+}
+
+async function synthesizeEdgeStreamToBuffer(tts, text, signal) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const chunks = [];
+    let audioStream = null;
+
+    const done = (err, buf) => {
+      if (settled) return;
+      settled = true;
+      if (signal) signal.removeEventListener('abort', onAbort);
+      if (err) reject(err);
+      else resolve(buf);
+    };
+
+    const onAbort = () => {
+      try { if (audioStream) audioStream.destroy(new Error('Synthèse annulée')); } catch {}
+      done(new Error('Synthèse annulée'));
+    };
+
+    if (signal?.aborted) {
+      done(new Error('Synthèse annulée'));
+      return;
+    }
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+
+    try {
+      const res = tts.toStream(text);
+      audioStream = res?.audioStream;
+      if (!audioStream) {
+        done(new Error('Flux audio Edge TTS indisponible'));
+        return;
+      }
+      audioStream.on('data', (chunk) => {
+        if (chunk && chunk.length > 0) chunks.push(chunk);
+      });
+      audioStream.on('error', (err) => done(err));
+      audioStream.on('end', () => {
+        const buf = Buffer.concat(chunks);
+        if (buf.length === 0) done(new Error('Audio Edge TTS vide'));
+        else done(null, buf);
+      });
+    } catch (err) {
+      done(err);
+    }
+  });
+}
+
+function stopNativeLoopbackStream() {
+  _loopbackStreamToken++;
+  if (_loopbackStreamSocket) {
+    try { _loopbackStreamSocket.destroy(); } catch {}
+    _loopbackStreamSocket = null;
+  }
+}
+
+ipcMain.handle('ai-call-start-loopback', async () => {
+  stopNativeLoopbackStream();
+  const token = _loopbackStreamToken;
+  try {
+    await ensureApoBridgeRunning();
+    return await new Promise((resolve) => {
+      let resolved = false;
+      let headerParsed = false;
+      let headerBuf = '';
+      let carry = null;
+      let sourceCount = 0;
+
+      const finish = (result) => {
+        if (resolved) return;
+        resolved = true;
+        resolve(result);
+      };
+
+      const socket = net.connect('\\\\.\\pipe\\freepad_apo');
+      _loopbackStreamSocket = socket;
+
+      const startTimer = setTimeout(() => {
+        if (!headerParsed) {
+          try { socket.destroy(); } catch {}
+          finish({ success: false, error: 'Délai dépassé sur le pont WASAPI loopback' });
+        }
+      }, 3500);
+
+      socket.on('connect', () => {
+        if (token !== _loopbackStreamToken) {
+          try { socket.destroy(); } catch {}
+          finish({ success: false, aborted: true });
+          return;
+        }
+        socket.write('STREAM_LOOPBACK\n');
+      });
+
+      socket.on('data', (data) => {
+        if (token !== _loopbackStreamToken) {
+          try { socket.destroy(); } catch {}
+          return;
+        }
+
+        let pcmBuf = data;
+        if (!headerParsed) {
+          const nlIdx = data.indexOf(0x0A); // '\n'
+          if (nlIdx === -1) {
+            headerBuf += data.toString('utf8');
+            if (headerBuf.length > 512) {
+              clearTimeout(startTimer);
+              try { socket.destroy(); } catch {}
+              finish({ success: false, error: 'En-tête loopback invalide' });
+            }
+            return;
+          }
+          headerBuf += data.subarray(0, nlIdx).toString('utf8');
+          const headerLine = headerBuf.replace(/^\uFEFF/, '').trim();
+          headerParsed = true;
+          clearTimeout(startTimer);
+
+          if (!headerLine.startsWith('LOOPBACK_READY')) {
+            try { socket.destroy(); } catch {}
+            finish({ success: false, error: headerLine || 'Loopback refusé (mets à jour FreePad)' });
+            return;
+          }
+          const parts = headerLine.split(/\s+/);
+          sourceCount = parseInt(parts[1], 10) || 1;
+          const sampleRate = parseInt(parts[2], 10) || 16000;
+          finish({ success: true, sourceCount, sampleRate });
+
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('ai-call-loopback-status', { active: true, sourceCount, sampleRate });
+          }
+
+          pcmBuf = data.subarray(nlIdx + 1);
+          if (!pcmBuf || pcmBuf.length === 0) return;
+        }
+
+        // Guarantee even byte count for Int16 samples
+        let chunk = pcmBuf;
+        if (carry) {
+          chunk = Buffer.concat([carry, pcmBuf]);
+          carry = null;
+        }
+        if ((chunk.length & 1) === 1) {
+          carry = chunk.subarray(chunk.length - 1);
+          chunk = chunk.subarray(0, chunk.length - 1);
+        }
+        if (chunk.length === 0) return;
+
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          const view = new Uint8Array(chunk.buffer.slice(chunk.byteOffset, chunk.byteOffset + chunk.byteLength));
+          mainWindow.webContents.send('ai-call-loopback-chunk', view);
+        }
+      });
+
+      socket.on('error', (err) => {
+        clearTimeout(startTimer);
+        if (_loopbackStreamSocket === socket) _loopbackStreamSocket = null;
+        if (!headerParsed) {
+          finish({ success: false, error: err?.message || 'Erreur pipe loopback' });
+        } else if (token === _loopbackStreamToken && mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('ai-call-loopback-status', { active: false, error: err?.message });
+        }
+      });
+
+      socket.on('close', () => {
+        clearTimeout(startTimer);
+        if (_loopbackStreamSocket === socket) _loopbackStreamSocket = null;
+        if (!headerParsed) {
+          finish({ success: false, error: 'Pont loopback fermé (redémarre FreePad si besoin)' });
+        } else if (token === _loopbackStreamToken && mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('ai-call-loopback-status', { active: false });
+        }
+      });
+    });
+  } catch (err) {
+    return { success: false, error: err?.message || 'Erreur démarrage loopback' };
+  }
+});
+
+ipcMain.handle('ai-call-stop-loopback', async () => {
+  stopNativeLoopbackStream();
+  return { success: true };
+});
+
+ipcMain.handle('ai-call-warmup-tts', async (event, { voice = 'fr-FR-RemyMultilingualNeural' } = {}) => {
+  try {
+    await getWarmEdgeTts(voice);
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err?.message || 'Pré-connexion TTS échouée' };
+  }
+});
 
 const OPENAI_COMPAT_ENDPOINTS = {
   openai: 'https://api.openai.com/v1/chat/completions',
@@ -2134,33 +2368,30 @@ ipcMain.handle('ai-call-tts', async (event, payload = {}) => {
       };
     }
 
-    // 2. MICROSOFT NEURAL HD (Free, realistic, ephemeral temp file immediately deleted)
-    const { MsEdgeTTS, OUTPUT_FORMAT } = getMsEdgeModule();
+    // 2. MICROSOFT NEURAL HD (Persistent WebSocket + in-memory stream: ~200ms, ZERO disk I/O!)
+    const { MsEdgeTTS } = getMsEdgeModule();
     if (MsEdgeTTS) {
-      try {
-        const tts = new MsEdgeTTS();
-        await tts.setMetadata(voice || 'fr-FR-RemyMultilingualNeural', OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
-        tempDir = path.join(app.getPath('temp'), `freepad_aicall_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
-        await fsp.mkdir(tempDir, { recursive: true });
-        const res = await tts.toFile(tempDir, cleanText);
-        try { tts.close(); } catch {}
-        if (abort.signal.aborted) throw new Error('Synthèse annulée');
-        const buf = await fsp.readFile(res.audioFilePath);
-        return {
-          success: true,
-          audioBytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
-          mimeType: 'audio/mpeg',
-          engine: 'neural',
-          chars: cleanText.length,
-          latencyMs: Date.now() - startedAt
-        };
-      } catch (neuralErr) {
-        if (abort.signal.aborted) throw neuralErr;
-        console.warn('[AI Call TTS] Edge Neural fallback:', neuralErr.message);
-      } finally {
-        if (tempDir) {
-          fsp.rm(tempDir, { recursive: true, force: true }).catch(() => {});
-          tempDir = null;
+      const targetVoice = voice || 'fr-FR-RemyMultilingualNeural';
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const tts = await getWarmEdgeTts(targetVoice);
+          if (!tts) break;
+          const buf = await synthesizeEdgeStreamToBuffer(tts, cleanText, abort.signal);
+          if (abort.signal.aborted) throw new Error('Synthèse annulée');
+          return {
+            success: true,
+            audioBytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+            mimeType: 'audio/mpeg',
+            engine: 'neural',
+            chars: cleanText.length,
+            latencyMs: Date.now() - startedAt
+          };
+        } catch (neuralErr) {
+          if (abort.signal.aborted) throw neuralErr;
+          closeWarmEdgeTts();
+          if (attempt === 1) {
+            console.warn('[AI Call TTS] Edge Neural fallback:', neuralErr.message);
+          }
         }
       }
     }
@@ -3290,6 +3521,8 @@ app.on('will-quit', () => {
     backgroundRetryTimer = null;
   }
   stopBackgroundHotkeys();
+  stopNativeLoopbackStream();
+  closeWarmEdgeTts();
   try {
     if (_remoteServer) _remoteServer.stopRemoteServer();
   } catch (e) {}

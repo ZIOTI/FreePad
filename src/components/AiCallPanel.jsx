@@ -73,9 +73,9 @@ function formatHotkeyFromEvent(e) {
 }
 
 function meterPercent(rms) {
-  // Logarithmic-ish mapping so normal speech fills ~35-85% cleanly
-  const clamped = Math.max(0, Math.min(1, (Number(rms) || 0) * 6.5));
-  return Math.round(Math.pow(clamped, 0.72) * 100);
+  // Higher sensitivity curve so quiet Discord friends show clearly on the meter!
+  const clamped = Math.max(0, Math.min(1, (Number(rms) || 0) * 12.0));
+  return Math.round(Math.pow(clamped, 0.65) * 100);
 }
 
 export default function AiCallPanel({ audioInputDevices = [], onNotify }) {
@@ -427,8 +427,10 @@ export default function AiCallPanel({ audioInputDevices = [], onNotify }) {
                 style={{ width: `${cfg.listenOthers ? othersPct : 0}%` }}
               />
             </div>
-            {snap.isActive && cfg.listenOthers && !snap.othersActive && (
-              <p className="text-[10px] text-amber-300">Flux appel non détecté.</p>
+            {snap.isActive && cfg.listenOthers && (
+              <p className={`text-[10px] ${snap.othersActive ? 'text-cyan-300/80' : 'text-amber-300'}`}>
+                {snap.othersActive ? (snap.othersSourceLabel || 'WASAPI actif') : 'Flux appel non détecté.'}
+              </p>
             )}
           </div>
 
@@ -498,9 +500,9 @@ export default function AiCallPanel({ audioInputDevices = [], onNotify }) {
             </div>
             <input
               type="range"
-              min="0.005"
-              max="0.12"
-              step="0.002"
+              min="0.002"
+              max="0.08"
+              step="0.001"
               value={cfg.vadThreshold}
               onChange={(e) => aiCallEngine.updateConfig({ vadThreshold: Number(e.target.value) })}
               className="w-full accent-cyan-400 cursor-pointer"
@@ -511,9 +513,9 @@ export default function AiCallPanel({ audioInputDevices = [], onNotify }) {
             </div>
             <input
               type="range"
-              min="450"
-              max="2000"
-              step="50"
+              min="300"
+              max="1800"
+              step="20"
               value={cfg.silenceDurationMs}
               onChange={(e) => aiCallEngine.updateConfig({ silenceDurationMs: Number(e.target.value) })}
               className="w-full accent-indigo-400 cursor-pointer"

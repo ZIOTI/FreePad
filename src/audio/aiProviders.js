@@ -11,8 +11,8 @@ export const LLM_PROVIDERS = [
     badge: 'Gratuit dispo • Audio direct',
     defaultModel: 'gemini-2.5-flash',
     models: [
+      { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite (Ultra-rapide)' },
       { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Recommandé)' },
-      { id: 'gemini-2.5-flash-lite', label: 'Gemini 2.5 Flash-Lite (Ultra-éco)' },
       { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash' }
     ],
     supportsDirectAudio: true,
@@ -83,11 +83,12 @@ export const LLM_PROVIDERS = [
     name: 'Groq (Ultra-rapide)',
     shortName: 'Groq',
     badge: 'Latence ~200ms',
-    defaultModel: 'llama-3.3-70b-versatile',
+    defaultModel: 'openai/gpt-oss-20b',
     models: [
-      { id: 'llama-3.1-8b-instant', label: 'Llama 3.1 8B Instant (Ultra-rapide)' },
-      { id: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B Versatile' },
-      { id: 'openai/gpt-oss-20b', label: 'GPT-OSS 20B' }
+      { id: 'openai/gpt-oss-20b', label: 'GPT-OSS 20B (Gratuit & ultra-rapide)' },
+      { id: 'openai/gpt-oss-120b', label: 'GPT-OSS 120B (Gratuit & malin)' },
+      { id: 'llama-3.1-8b-instant', label: 'Llama 3.1 8B Instant' },
+      { id: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B Versatile' }
     ],
     supportsDirectAudio: false,
     needsApiKey: true,
@@ -208,6 +209,7 @@ export const DEFAULT_PERSONA_PRESETS = [
 ];
 
 export const DEFAULT_AI_CALL_CONFIG = {
+  configVersion: 2,
   provider: 'gemini',
   apiKeys: {
     gemini: '',
@@ -219,11 +221,11 @@ export const DEFAULT_AI_CALL_CONFIG = {
     custom: ''
   },
   models: {
-    gemini: 'gemini-2.5-flash',
+    gemini: 'gemini-2.5-flash-lite',
     openai: 'gpt-4o-mini',
     claude: 'claude-haiku-4-5',
     grok: 'grok-4.6',
-    groq: 'llama-3.3-70b-versatile',
+    groq: 'openai/gpt-oss-20b',
     openrouter: 'google/gemini-2.5-flash',
     custom: 'llama3.2'
   },
@@ -241,15 +243,15 @@ export const DEFAULT_AI_CALL_CONFIG = {
   sttModel: '',
   sttLanguage: 'fr',
 
-  // Behavior & Token Saving
+  // Behavior & Token Saving (ultra-snappy defaults)
   aiName: 'Alex',
   persona: 'pote gamer détendu, un peu drôle, tutoiement naturel',
-  maxTokens: 70,
+  maxTokens: 50,
   temperature: 0.7,
   historyLimit: 4,
   triggerMode: 'continuous', // 'continuous' | 'wakeword'
   wakeWords: 'ia, alex, hey alex',
-  cooldownSeconds: 1,
+  cooldownSeconds: 0,
 
   // Voice / TTS
   ttsEngine: 'neural', // 'neural' | 'elevenlabs'
@@ -261,15 +263,15 @@ export const DEFAULT_AI_CALL_CONFIG = {
   aiVolume: 1.0,
   monitorLocal: true,
 
-  // Audio Capture & VAD
+  // Audio Capture & VAD (sensitive for Discord + instant turnaround)
   listenOthers: true,
   listenMic: true,
   micDeviceId: '',
-  vadThreshold: 0.022,
-  silenceDurationMs: 850,
-  minSpeechMs: 450,
-  maxSpeechMs: 12000,
-  echoCooldownMs: 700,
+  vadThreshold: 0.010,
+  silenceDurationMs: 480,
+  minSpeechMs: 320,
+  maxSpeechMs: 10000,
+  echoCooldownMs: 500,
 
   // Hotkey
   hotkey: 'F9'
@@ -292,7 +294,7 @@ export function buildCompactSystemPrompt({ aiName, persona, listenMic, listenOth
       ? 'ton interlocuteur'
       : 'les gens de l\'appel';
   return `Tu es ${name}, en appel vocal avec ${who}. Style: ${style}. ` +
-    `Règles strictes: réponds en 1 ou 2 phrases courtes, oral français naturel, zéro markdown, zéro emoji, zéro astérisque, jamais de pavé. Réagis vite comme un humain.`;
+    `Règles: 1 phrase très courte (max 15 mots), oral français naturel, zéro markdown, zéro emoji, zéro astérisque. Réponds du tac au tac.`;
 }
 
 export function cleanTextForSpeech(text) {
@@ -329,8 +331,9 @@ export function estimateCostUsd(stats, config) {
 
 /**
  * Downsample Float32 PCM to 16kHz mono Int16 RIFF/WAVE Uint8Array (fast, 6x smaller than 48kHz stereo).
+ * Applies gentle auto-gain when signal is quiet (typical for Discord voices) so STT stays crystal clear.
  */
-export function encodeWav16kMono(floatSamples, inputSampleRate = 48000) {
+export function encodeWav16kMono(floatSamples, inputSampleRate = 16000) {
   const targetRate = 16000;
   let mono = floatSamples;
   if (inputSampleRate > targetRate) {
@@ -350,6 +353,14 @@ export function encodeWav16kMono(floatSamples, inputSampleRate = 48000) {
     }
     mono = down;
   }
+
+  // Gentle auto-gain for quiet Discord speech (cap at 6x boost to avoid amplifying noise floor)
+  let peak = 0;
+  for (let i = 0; i < mono.length; i++) {
+    const a = Math.abs(mono[i]);
+    if (a > peak) peak = a;
+  }
+  const gain = peak > 0.008 && peak < 0.45 ? Math.min(6.0, 0.85 / peak) : 1.0;
 
   const dataByteLength = mono.length * 2;
   const buffer = new ArrayBuffer(44 + dataByteLength);
@@ -377,7 +388,7 @@ export function encodeWav16kMono(floatSamples, inputSampleRate = 48000) {
 
   let offset = 44;
   for (let i = 0; i < mono.length; i++) {
-    let s = mono[i];
+    let s = mono[i] * gain;
     if (s > 1) s = 1;
     else if (s < -1) s = -1;
     view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);

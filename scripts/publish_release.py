@@ -38,8 +38,8 @@ if not TOKEN:
     print("ERROR: GitHub token not found. Please set GITHUB_TOKEN or authenticate git.")
     sys.exit(1)
 
-RELEASE_NAME = f"FreePad {TAG} — IA en Appel multi-API (Écoute continue + ElevenLabs)"
-BODY = f"""# 🤖 FreePad {TAG} — IA en Appel multi-API
+RELEASE_NAME = f"FreePad {TAG} — Fix détection Discord (WASAPI double-canal) & réponses ultra-rapides"
+BODY = f"""# ⚡ FreePad {TAG} — Fix détection Discord & réponses quasi instantanées
 
 **Fait par zioti** — Le soundboard moderne et gratuit pour Windows avec injection micro native (100% sans câble virtuel).
 
@@ -47,17 +47,16 @@ BODY = f"""# 🤖 FreePad {TAG} — IA en Appel multi-API
 
 ### 📝 Quoi de neuf dans la v{VERSION} ?
 
-#### 🎙️ Nouvel onglet « IA Appel » (BYOK — chaque utilisateur branche sa propre clé API)
-* **Multi-IA universel :** Connectez **Google Gemini**, **OpenAI (GPT)**, **Anthropic Claude**, **xAI Grok**, **Groq**, **OpenRouter** ou tout endpoint compatible OpenAI (ex. **Ollama** en local).
-* **Écoute continue de tout le monde :** Capte à la fois **les autres dans l'appel (Discord / audio PC via WASAPI loopback)** et **votre propre micro**, avec interrupteurs indépendants, vumètres en direct et détection vocale (VAD) réglable.
-* **Anti-écho automatique :** Coupe automatiquement l'écoute pendant que l'IA réfléchit ou parle (+ cooldown) pour éviter toute boucle.
-* **Voix réalistes (Microsoft Neural HD + ElevenLabs Pro) :** Voix neurales gratuites (Remy, Henri, Denise, Vivienne, Antoine, etc.) et **ElevenLabs** intégré avec **Flash v2.5** par défaut (latence minimale & coût divisé par 2) et clé API partagée avec le Studio Voix IA.
-* **Transcription rapide & ultra-économe :**
-  * **Gemini Audio Direct** : aucune 2e clé STT requise (1 seul appel API).
-  * Support **Groq Whisper Turbo**, **OpenAI Whisper** (réutilise la clé GPT), **Deepgram Nova-3** et endpoint STT perso.
-* **Réponses courtes & faible conso de tokens :** Prompt système compact, `max_tokens` plafonné (70 par défaut), mémoire glissante configurable, filtre optionnel par mot-clé, nettoyage automatique du markdown/emojis et compteur de tokens / coût estimé en direct.
-* **Contrôle instantané en appel :** Boutons **Pause / Reprendre**, pauses temporaires automatiques (**10s / 30s / 1m**), bouton **Couper** pour interrompre l'IA en pleine phrase et raccourci global (**`F9`** par défaut, personnalisable).
-* **Exécution en arrière-plan :** L'IA reste active même lorsque vous changez d'onglet vers le Soundboard.
+#### 🎧 Détection fiable des amis sur Discord (WASAPI natif double-canal)
+* **Nouveau flux WASAPI loopback natif (`STREAM_LOOPBACK`) dans `FreePadApoBridge.exe` :** Remplace `getDisplayMedia` (qui pouvait rester silencieux sur certains casques Windows/Discord) par une capture directe à 16 kHz mono basse latence.
+* **Support `eConsole` + `eCommunications` (Discord Chat) :** Si votre casque possède un canal **Jeu/PC** et un canal **Chat/Communications** séparés (Logitech G PRO X, SteelSeries Sonar, Razer, HyperX, Bluetooth...), FreePad capte **les deux en même temps** automatiquement !
+* **Formats étendus :** Supporte les sorties mono, stéréo, 5.1, 7.1 (float 32-bit et PCM 16-bit).
+* **VAD plus sensible & gain auto avant transcription :** Seuil par défaut abaissé (`0.010`, réglable dès `0.002`), auto-gain doux (+15 dB max) pour que même les potes qui parlent bas sur Discord soient parfaitement entendus et transcrits, et vumètre beaucoup plus lisible.
+
+#### ⚡ Réponses quasi instantanées
+* **Voix Microsoft Neural HD en streaming RAM + WebSocket pré-chauffé :** Fini la reconnexion WebSocket et l'écriture disque à chaque phrase (~650 ms économisés sur chaque réponse !).
+* **Délais réduits par défaut :** Fin de phrase abaissée à **`0.48s`** (au lieu de `0.85s`), détection d'attaque à **`40 ms`**, cooldown par défaut à **`0s`**, `maxTokens` à **`50`** (1 phrase orale punchy), buffer audio réduit à `2048` et **Gemini 2.5 Flash-Lite** / **Groq `openai/gpt-oss-20b`** mis par défaut.
+* **Migration automatique :** Les réglages existants v1.7.0 passent automatiquement aux nouveaux seuils rapides et sensibles.
 
 ---
 
