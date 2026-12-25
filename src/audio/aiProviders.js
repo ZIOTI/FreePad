@@ -209,7 +209,7 @@ export const DEFAULT_PERSONA_PRESETS = [
 ];
 
 export const DEFAULT_AI_CALL_CONFIG = {
-  configVersion: 2,
+  configVersion: 3,
   provider: 'gemini',
   apiKeys: {
     gemini: '',
@@ -246,7 +246,7 @@ export const DEFAULT_AI_CALL_CONFIG = {
   // Behavior & Token Saving (ultra-snappy defaults)
   aiName: 'Alex',
   persona: 'pote gamer détendu, un peu drôle, tutoiement naturel',
-  maxTokens: 50,
+  maxTokens: 45,
   temperature: 0.7,
   historyLimit: 4,
   triggerMode: 'continuous', // 'continuous' | 'wakeword'
@@ -294,7 +294,7 @@ export function buildCompactSystemPrompt({ aiName, persona, listenMic, listenOth
       ? 'ton interlocuteur'
       : 'les gens de l\'appel';
   return `Tu es ${name}, en appel vocal avec ${who}. Style: ${style}. ` +
-    `Règles: 1 phrase très courte (max 15 mots), oral français naturel, zéro markdown, zéro emoji, zéro astérisque. Réponds du tac au tac.`;
+    `Règles strictes: UNE SEULE phrase très courte (max 10 mots), jamais de répétition, oral français naturel, zéro markdown, zéro emoji. Réponds du tac au tac.`;
 }
 
 export function cleanTextForSpeech(text) {
@@ -306,6 +306,7 @@ export function cleanTextForSpeech(text) {
     .replace(/[_~`#>*]+/g, '')
     .replace(/^\s*[-•]\s+/gm, '')
     .replace(/[\p{Extended_Pictographic}\uFE0F]/gu, '')
+    .replace(/([.!?…])([A-ZÀ-ÖØ-Þ])/g, '$1 $2')
     .replace(/\s+/g, ' ')
     .trim();
 }

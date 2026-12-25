@@ -1549,7 +1549,7 @@ async function getWarmEdgeTts(voice) {
   }
 
   closeWarmEdgeTts();
-  const tts = new MsEdgeTTS({ connectionTimeoutMs: 6000, synthesisTimeoutMs: 12000 });
+  const tts = new MsEdgeTTS({ connectionTimeoutMs: 5000, synthesisTimeoutMs: 4500 });
   _warmEdgeTts = tts;
   _warmEdgeVoice = targetVoice;
   const initPromise = tts.setMetadata(targetVoice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
@@ -1789,8 +1789,61 @@ function sanitizeSpokenReply(text) {
     .replace(/[_~`#>*]+/g, '')
     .replace(/^\s*[-•]\s+/gm, '')
     .replace(/[\p{Extended_Pictographic}\uFE0F]/gu, '')
+    // Fix glued sentences like "ensemble.On" -> "ensemble. On"
+    .replace(/([.!?…])([A-ZÀ-ÖØ-Þ])/g, '$1 $2')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+function enforceConciseSpokenReply(text, maxTokens = 45) {
+  const clean = sanitizeSpokenReply(text);
+  if (!clean) return '';
+
+  // Split into sentences and deduplicate repeated loops (common on low-effort reasoning models)
+  const rawSentences = clean.match(/[^.!?…]+[.!?…]*/g) || [clean];
+  const unique = [];
+  const seen = new Set();
+  for (const s of rawSentences) {
+    const t = s.trim();
+    if (!t) continue;
+    const norm = t.toLowerCase().replace(/[^a-z0-9à-ÿ]+/g, ' ').trim();
+    if (!norm || seen.has(norm)) continue;
+    seen.add(norm);
+    unique.push(t);
+  }
+  if (unique.length === 0) return clean;
+
+  const budgetTok = Math.max(20, Number(maxTokens) || 45);
+  const maxWords = budgetTok <= 45 ? 12 : budgetTok <= 70 ? 18 : Math.round(budgetTok * 0.45);
+  const maxSentences = budgetTok <= 70 ? 1 : 3;
+
+  const kept = [];
+  let wordCount = 0;
+  for (const s of unique) {
+    const words = s.split(/\s+/).filter(Boolean);
+    if (kept.length === 0) {
+      if (words.length > maxWords) {
+        // Hard-cap runaway single sentence neatly
+        let trimmed = words.slice(0, maxWords).join(' ').replace(/[,;:\s]+$/, '');
+        if (!/[.!?…]$/.test(trimmed)) trimmed += '.';
+        kept.push(trimmed);
+        wordCount = maxWords;
+        break;
+      }
+      kept.push(s);
+      wordCount += words.length;
+      // Allow a 2nd tiny sentence ONLY if first is very short (e.g. "Ah ok.") and total fits comfortably
+      if (kept.length >= maxSentences && words.length >= 4) break;
+    } else if (kept.length < maxSentences + 1 && wordCount + words.length <= maxWords) {
+      kept.push(s);
+      wordCount += words.length;
+      if (kept.length >= maxSentences) break;
+    } else {
+      break;
+    }
+  }
+
+  return kept.join(' ').trim();
 }
 
 function isReasoningModelId(modelId) {
@@ -1964,12 +2017,12 @@ async function callGeminiChat({ apiKey, model, systemPrompt, messages, maxTokens
     return {
       skip: parsed.skip,
       heard: parsed.heard,
-      reply: parsed.skip ? '' : sanitizeSpokenReply(parsed.reply),
+      reply: parsed.skip ? '' : enforceConciseSpokenReply(parsed.reply, maxTokens),
       usage
     };
   }
 
-  const reply = sanitizeSpokenReply(rawText);
+  const reply = enforceConciseSpokenReply(rawText, maxTokens);
   if (!reply) {
     const finishReason = candidate?.finishReason || 'UNKNOWN';
     throw new Error(`Réponse Gemini vide (finishReason=${finishReason})`);
@@ -2026,7 +2079,7 @@ async function callClaudeChat({ apiKey, model, systemPrompt, messages, maxTokens
   return {
     skip: false,
     heard: '',
-    reply: sanitizeSpokenReply(rawText),
+    reply: enforceConciseSpokenReply(rawText, maxTokens),
     usage: {
       inputTokens: data?.usage?.input_tokens || 0,
       outputTokens: data?.usage?.output_tokens || 0
@@ -2065,7 +2118,11 @@ async function callOpenAiCompatChat({ provider, apiKey, baseUrl, model, systemPr
   // A tiny max_tokens=50 causes empty content ("") with finish_reason="length".
   const effectiveMaxTokens = isReasoning ? Math.max(512, Number(maxTokens) || 50) : (Number(maxTokens) || 50);
 
-  const makePayload = ({ useMaxCompletionTokens = false, includeReasoningEffort = false } = {}) => {
+  const makePayload = ({
+    useMaxCompletionTokens = false,
+    includeReasoningEffort = false,
+    includePenalties = false
+  } = {}) => {
     const payload = {
       model: cleanModel,
       messages: fullMessages,
@@ -2079,16 +2136,25 @@ async function callOpenAiCompatChat({ provider, apiKey, baseUrl, model, systemPr
     if (includeReasoningEffort && provider === 'groq') {
       payload.reasoning_effort = 'low';
     }
+    if (includePenalties && provider !== 'custom') {
+      payload.frequency_penalty = 0.6;
+      payload.presence_penalty = 0.3;
+    }
     return payload;
   };
 
   let useMaxComp = isReasoning && (provider === 'groq' || provider === 'openai');
   let useEffort = isReasoning && provider === 'groq';
+  let usePenalties = provider === 'groq' || provider === 'openai' || provider === 'grok';
 
   let resp = await fetch(endpoint, {
     method: 'POST',
     headers,
-    body: JSON.stringify(makePayload({ useMaxCompletionTokens: useMaxComp, includeReasoningEffort: useEffort })),
+    body: JSON.stringify(makePayload({
+      useMaxCompletionTokens: useMaxComp,
+      includeReasoningEffort: useEffort,
+      includePenalties: usePenalties
+    })),
     signal
   });
 
@@ -2096,11 +2162,16 @@ async function callOpenAiCompatChat({ provider, apiKey, baseUrl, model, systemPr
     const errText = await resp.text().catch(() => '');
     const retryComp = /max_completion_tokens/i.test(errText) ? true : useMaxComp;
     const retryEffort = /reasoning_effort/i.test(errText) ? false : useEffort;
-    if (retryComp !== useMaxComp || retryEffort !== useEffort) {
+    const retryPenalties = /frequency_penalty|presence_penalty/i.test(errText) ? false : usePenalties;
+    if (retryComp !== useMaxComp || retryEffort !== useEffort || retryPenalties !== usePenalties) {
       resp = await fetch(endpoint, {
         method: 'POST',
         headers,
-        body: JSON.stringify(makePayload({ useMaxCompletionTokens: retryComp, includeReasoningEffort: retryEffort })),
+        body: JSON.stringify(makePayload({
+          useMaxCompletionTokens: retryComp,
+          includeReasoningEffort: retryEffort,
+          includePenalties: retryPenalties
+        })),
         signal
       });
     } else {
@@ -2124,7 +2195,7 @@ async function callOpenAiCompatChat({ provider, apiKey, baseUrl, model, systemPr
     ? content.map((c) => (typeof c === 'string' ? c : (c?.text || ''))).join('')
     : String(content || '');
 
-  const reply = sanitizeSpokenReply(rawText);
+  const reply = enforceConciseSpokenReply(rawText, maxTokens);
   if (!reply) {
     const reason = choice?.finish_reason || 'empty';
     const rTokens = data?.usage?.completion_tokens_details?.reasoning_tokens || 0;

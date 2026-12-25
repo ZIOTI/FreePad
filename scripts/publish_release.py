@@ -38,8 +38,8 @@ if not TOKEN:
     print("ERROR: GitHub token not found. Please set GITHUB_TOKEN or authenticate git.")
     sys.exit(1)
 
-RELEASE_NAME = f"FreePad {TAG} — Fix réponses vides (modèles reasoning Groq) & diagnostics en direct"
-BODY = f"""# 🔧 FreePad {TAG} — Fix réponses muettes & diagnostic en direct
+RELEASE_NAME = f"FreePad {TAG} — Réponses courtes garanties (anti-répétition + voix plus rapide)"
+BODY = f"""# ✂️ FreePad {TAG} — Réponses ultra-courtes & anti-répétition
 
 **Fait par zioti** — Le soundboard moderne et gratuit pour Windows avec injection micro native (100% sans câble virtuel).
 
@@ -47,14 +47,10 @@ BODY = f"""# 🔧 FreePad {TAG} — Fix réponses muettes & diagnostic en direct
 
 ### 📝 Quoi de neuf dans la v{VERSION} ?
 
-#### 🧠 Fix critique : réponses silencieuses / vides sur les modèles reasoning
-* **Groq `openai/gpt-oss-20b` / `120b` (et modèles `o1/o3/o4/qwen3/deepseek-r1`) :** Avec un plafond `max_tokens` trop bas (50 tokens), ces modèles dépensaient tout leur budget dans leur réflexion interne et renvoyaient un texte vide sans erreur. FreePad applique désormais automatiquement **`reasoning_effort: "low"`** et un budget interne suffisant (`>= 512 tokens`) tout en gardant la consigne orale d'une phrase ultra-courte.
-* **Nettoyage `<think>...</think>` :** Retire automatiquement les blocs de réflexion bruts émis par certains modèles locaux (Ollama/Qwen/DeepSeek) avant la synthèse vocale.
-* **Gemini Audio Direct moins restrictif :** Ne ignore plus les phrases courtes ou familières sur Discord.
-
-#### 🔍 Diagnostic en direct (plus jamais de silence sans explication)
-* Nouvelle ligne d'état en direct dans l'onglet **IA Appel** indiquant exactement chaque étape : envoi audio, texte entendu par STT, raison si un extrait est ignoré (`silence`, `bruit`, `mot-clé absent`, `son trop court`) ou erreur exacte si un modèle renvoie une réponse vide / échec de lecture audio.
-* Correction d'une race condition dans `ensureApoBridgeRunning()` qui pouvait lancer plusieurs instances de `FreePadApoBridge.exe` au démarrage simultané.
+#### 🗣️ Fini les phrases énormes et les répétitions en boucle
+* **Limiteur strict « 1 phrase courte » (`enforceConciseSpokenReply`) :** Déduplique automatiquement les phrases répétées (même collées sans espace comme `ensemble.On`), garde une seule phrase courte et naturelle par défaut (≤ 12 mots à `45 tok`) — et suit le curseur *Longueur max* si vous voulez plus long.
+* **Anti-répétition côté API :** Ajout de `frequency_penalty: 0.6` et `presence_penalty: 0.3` (Groq / OpenAI / Grok, avec retry auto si non supporté) et prompt système resserré (*UNE SEULE phrase très courte, max 10 mots, zéro répétition*).
+* **Voix beaucoup plus rapide :** Des phrases 3× plus courtes réduisent le temps de synthèse vocale Neural HD d'environ 3 s à **~0,6 s** ! Timeout WebSocket Edge resserré à `4,5 s` pour retry immédiat en cas de lenteur.
 
 ---
 

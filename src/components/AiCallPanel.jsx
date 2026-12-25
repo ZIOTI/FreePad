@@ -930,11 +930,13 @@ export default function AiCallPanel({ audioInputDevices = [], onNotify }) {
                     <Sliders className="w-3 h-3 text-emerald-400" />
                     <span>Longueur max (anti-pavé)</span>
                   </span>
-                  <span className="font-mono text-emerald-300">{cfg.maxTokens} tokens</span>
+                  <span className="font-mono text-emerald-300">
+                    {cfg.maxTokens <= 45 ? '1 phrase courte' : cfg.maxTokens <= 70 ? '1 phrase' : '2-3 phrases'} ({cfg.maxTokens} tok)
+                  </span>
                 </div>
                 <input
                   type="range"
-                  min="30"
+                  min="20"
                   max="180"
                   step="5"
                   value={cfg.maxTokens}

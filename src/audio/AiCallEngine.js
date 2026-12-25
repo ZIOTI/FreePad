@@ -126,13 +126,13 @@ class AiCallEngine {
       if (raw) {
         const parsed = JSON.parse(raw);
         const merged = deepMergeConfig(DEFAULT_AI_CALL_CONFIG, parsed);
-        // Auto-migrate v1 configs to responsive Discord-ready v2 defaults
-        if ((parsed.configVersion || 1) < 2) {
-          merged.configVersion = 2;
+        // Auto-migrate v1/v2 configs to responsive anti-pavé v3 defaults
+        if ((parsed.configVersion || 1) < 3) {
+          merged.configVersion = 3;
           if (parsed.vadThreshold === 0.022) merged.vadThreshold = DEFAULT_AI_CALL_CONFIG.vadThreshold;
           if (parsed.silenceDurationMs === 850) merged.silenceDurationMs = DEFAULT_AI_CALL_CONFIG.silenceDurationMs;
           if (parsed.cooldownSeconds === 1) merged.cooldownSeconds = DEFAULT_AI_CALL_CONFIG.cooldownSeconds;
-          if (parsed.maxTokens === 70) merged.maxTokens = DEFAULT_AI_CALL_CONFIG.maxTokens;
+          if (!parsed.maxTokens || parsed.maxTokens === 70 || parsed.maxTokens === 50) merged.maxTokens = DEFAULT_AI_CALL_CONFIG.maxTokens;
           if (parsed.minSpeechMs === 450) merged.minSpeechMs = DEFAULT_AI_CALL_CONFIG.minSpeechMs;
           if (parsed.echoCooldownMs === 700) merged.echoCooldownMs = DEFAULT_AI_CALL_CONFIG.echoCooldownMs;
           if (merged.models?.groq === 'llama-3.3-70b-versatile') merged.models.groq = 'openai/gpt-oss-20b';
