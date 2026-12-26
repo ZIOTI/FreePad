@@ -891,30 +891,7 @@ async function setupBinaries(force = false) {
         }
       }
 
-      // Copy vbcable directory if present & missing
-      const vbcableDest = path.join(binDir, 'vbcable');
-      let vbcableExists = false;
-      try {
-        await fsp.access(path.join(vbcableDest, 'VBCABLE_Setup_x64.exe'));
-        vbcableExists = true;
-      } catch {}
-      if (!vbcableExists) {
-        const vbcableSources = [
-          path.join(process.resourcesPath, 'driver', 'vbcable'),
-          path.join(process.resourcesPath, 'app.asar.unpacked', 'driver', 'vbcable'),
-          path.join(__dirname, '..', 'driver', 'vbcable'),
-          path.join(path.dirname(app.getPath('exe')), 'driver', 'vbcable'),
-          path.join(process.cwd(), 'driver', 'vbcable')
-        ];
-        for (const srcDir of vbcableSources) {
-          try {
-            await fsp.access(srcDir);
-            await fsp.cp(srcDir, vbcableDest, { recursive: true });
-            break;
-          } catch {}
-        }
-      }
-
+      // VB-Cable is proprietary/donationware and is no longer bundled in FreePad.
       if (versionChanged) {
         await fsp.writeFile(stampPath, currentVersion, 'utf-8').catch(() => {});
       }
@@ -1249,57 +1226,11 @@ if exist "%WINDIR%\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe" (
   }
 });
 
-// Run 1-click Virtual Audio Cable driver installer with administrator UAC elevation
+// Open official VB-Audio Virtual Cable page (no unauthorized third-party redistribution)
 ipcMain.handle('install-virtual-cable', async () => {
   try {
-    await setupBinaries();
-    const binDir = path.join(app.getPath('userData'), 'bin');
-
-    const possibleSetups = [
-      path.join(binDir, 'vbcable', 'VBCABLE_Setup_x64.exe'),
-      path.join(process.resourcesPath, 'driver', 'vbcable', 'VBCABLE_Setup_x64.exe'),
-      path.join(process.resourcesPath, 'app.asar.unpacked', 'driver', 'vbcable', 'VBCABLE_Setup_x64.exe'),
-      path.join(__dirname, '..', 'driver', 'vbcable', 'VBCABLE_Setup_x64.exe'),
-      path.join(process.cwd(), 'driver', 'vbcable', 'VBCABLE_Setup_x64.exe')
-    ];
-    let setupPath = null;
-    for (const p of possibleSetups) {
-      if (fs.existsSync(p)) {
-        setupPath = p;
-        break;
-      }
-    }
-
-    if (!setupPath) {
-      return { success: false, error: "Installateur du câble audio virtuel introuvable" };
-    }
-
-    const setupDir = path.dirname(setupPath);
-    const batPath = path.join(binDir, 'run_install_cable.bat');
-    const batContent = `@echo off
-chcp 65001 >nul
-title FreePad — Installation du Câble Audio Virtuel
-cd /d "${setupDir}"
-"${setupPath}" -i -h
-net stop audiosrv >nul 2>&1
-net start audiosrv >nul 2>&1
-`;
-    fs.writeFileSync(batPath, batContent, 'utf8');
-
-    const vbsPath = path.join(binDir, 'elevate_cable.vbs');
-    const vbsContent = `Set objShell = CreateObject("Shell.Application")
-objShell.ShellExecute "cmd.exe", "/c """"${batPath}""""", "", "runas", 1
-`;
-    fs.writeFileSync(vbsPath, vbsContent, 'utf8');
-
-    const wscript = spawn('wscript.exe', [vbsPath], {
-      detached: true,
-      windowsHide: false,
-      stdio: 'ignore'
-    });
-    wscript.unref();
-
-    return { success: true };
+    await shell.openExternal('https://vb-audio.com/Cable/');
+    return { success: true, external: true };
   } catch (err) {
     console.error('install-virtual-cable error:', err.message);
     return { success: false, error: err.message };

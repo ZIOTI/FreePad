@@ -38,8 +38,8 @@ if not TOKEN:
     print("ERROR: GitHub token not found. Please set GITHUB_TOKEN or authenticate git.")
     sys.exit(1)
 
-RELEASE_NAME = f"FreePad {TAG} — Réponses courtes garanties (anti-répétition + voix plus rapide)"
-BODY = f"""# ✂️ FreePad {TAG} — Réponses ultra-courtes & anti-répétition
+RELEASE_NAME = f"FreePad {TAG} — Conformité légale, confidentialité & transparence"
+BODY = f"""# ⚖️ FreePad {TAG} — Conformité légale, confidentialité & transparence
 
 **Fait par zioti** — Le soundboard moderne et gratuit pour Windows avec injection micro native (100% sans câble virtuel).
 
@@ -47,10 +47,10 @@ BODY = f"""# ✂️ FreePad {TAG} — Réponses ultra-courtes & anti-répétitio
 
 ### 📝 Quoi de neuf dans la v{VERSION} ?
 
-#### 🗣️ Fini les phrases énormes et les répétitions en boucle
-* **Limiteur strict « 1 phrase courte » (`enforceConciseSpokenReply`) :** Déduplique automatiquement les phrases répétées (même collées sans espace comme `ensemble.On`), garde une seule phrase courte et naturelle par défaut (≤ 12 mots à `45 tok`) — et suit le curseur *Longueur max* si vous voulez plus long.
-* **Anti-répétition côté API :** Ajout de `frequency_penalty: 0.6` et `presence_penalty: 0.3` (Groq / OpenAI / Grok, avec retry auto si non supporté) et prompt système resserré (*UNE SEULE phrase très courte, max 10 mots, zéro répétition*).
-* **Voix beaucoup plus rapide :** Des phrases 3× plus courtes réduisent le temps de synthèse vocale Neural HD d'environ 3 s à **~0,6 s** ! Timeout WebSocket Edge resserré à `4,5 s` pour retry immédiat en cas de lenteur.
+* **Politique de confidentialité mise à jour (`PRIVACY.md`) :** Transparence complète sur tous les services externes optionnels (GitHub Releases, fournisseurs IA en appel, ElevenLabs, Microsoft Edge Neural TTS, Google Translate/TTS, MyInstants, Voicemod Tuna API, `yt-dlp`, serveur local Stream Deck Mobile).
+* **Conditions d'utilisation ajoutées (`TERMS.md`) :** Rappel clair sur le consentement avant enregistrement vocal (art. 226-1 du Code pénal en France), la responsabilité sur les contenus/URL importés et les licences des composants tiers.
+* **Retrait de `driver/vbcable/` de l'installeur :** VB-Audio Virtual Cable (propriétaire / donationware) n'est plus redistribué ; FreePad redirige désormais vers le site officiel `https://vb-audio.com/Cable/`.
+* **Bouton « Quitter » ajouté sur l'écran de mise à jour (`UpdateModal.jsx`) :** Les utilisateurs peuvent fermer FreePad librement même pendant le téléchargement d'une mise à jour.
 
 ---
 

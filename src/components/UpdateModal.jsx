@@ -253,17 +253,27 @@ export default function UpdateModal({ updateState }) {
         {/* Footer Actions — NO close / bypass / "Plus tard" button */}
         <div className="relative mt-5 flex flex-wrap items-center justify-end gap-2">
           {(status === 'available' || status === 'downloading') && (
-            <div className="w-full flex items-center justify-between gap-3">
-              <span className="text-[11px] text-slate-400 italic">
-                FreePad redémarrera automatiquement dès la fin.
+            <div className="w-full flex items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-400 italic truncate">
+                Redémarrage auto dès la fin.
               </span>
-              <button
-                onClick={handleOpenManualDownload}
-                className="px-3 py-1.5 text-[11px] font-medium text-slate-300 hover:text-white bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Lien direct</span>
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  onClick={handleQuitApp}
+                  className="px-3 py-1.5 text-[11px] font-medium text-slate-400 hover:text-white bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
+                  title="Fermer FreePad sans installer la mise à jour"
+                >
+                  <Power className="w-3.5 h-3.5" />
+                  <span>Quitter</span>
+                </button>
+                <button
+                  onClick={handleOpenManualDownload}
+                  className="px-3 py-1.5 text-[11px] font-medium text-slate-300 hover:text-white bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Lien direct</span>
+                </button>
+              </div>
             </div>
           )}
 
